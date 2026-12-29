@@ -1,6 +1,6 @@
 # Blood Chat
 
-A native Twitch chat client written in [Blood](../../anomalyco/blood). **v0.1** is the "delightful core": anonymous multi-channel chat with real emotes, a proper composer, personal highlights, local history, and optional Twitch sign-in for sending.
+A native Twitch chat client written in [Blood](../../anomalyco/blood). **v0.1** is the "delightful core": anonymous multi-channel chat with real emotes, a proper composer, personal highlights, local history, and optional Twitch sign-in for sending. The interface follows Anomaly's OpenCode/Hex design language: a raised #161616 content panel on a deep #080808 shell, white-alpha borders, compact ember brand accents, and 6/8/10 pt radii.
 
 ![Blood Chat screenshot](docs/screenshot.png)
 
