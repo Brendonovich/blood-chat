@@ -65,8 +65,8 @@ fn composer_id() -> ui.Id {
 }
 
 fn caps_font() -> ui.Font {
-    let base = ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
-    ui.Font { letter_spacing: 0.7, ..base }
+    let base = ui.Font.sized(9.5, ui.FACE_SEMIBOLD)
+    ui.Font { letter_spacing: 0.6, ..base }
 }
 
 fn icon_spec(color: ui.Color) -> ui.IconSpec {
@@ -104,20 +104,17 @@ fn chip<M>(mut v: ui.View<M>, key: str, label: str, kind: u8, move msg: M) {
     let bw: f32 = if kind == 1u8 || kind == 4u8 { 1.0 } else { 0.0 }
     let bcol = if kind == 1u8 { col_border_muted() } else if kind == 4u8 { col_border_strong() } else { ui.Color.clear() }
     let st = v.style(ui.Style {
-        bg: .Some(base), hover_bg: .Some(hover), radius: 7.0,
+        bg: .Some(base), hover_bg: .Some(hover), radius: 6.0,
         border_w: bw, border: .Some(bcol), hover_border: .Some(col_border_strong()),
-        pad: ui.Insets.xy(if kind == 0u8 { 9.0 } else { 11.0 }, 0.0),
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(if kind == 0u8 { 7.0 } else { 9.0 }, 0.0),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
         color: .Some(txt_col),
-        shadow_blur: if kind == 2u8 { 3.0 } else { 0.0 },
-        shadow_dy: if kind == 2u8 { 1.0 } else { 0.0 },
-        shadow_alpha: if kind == 2u8 { 0.35 } else { 0.0 },
     })
     let label_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
         color: .Some(txt_col),
     })
-    v.col(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+    v.col(key, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         v.label_styled(label, label_st)
     }
@@ -134,17 +131,17 @@ fn chip_small<M>(mut v: ui.View<M>, key: str, label: str, kind: u8, move msg: M)
     let bw: f32 = if kind == 1u8 || kind == 4u8 { 1.0 } else { 0.0 }
     let bcol = if kind == 1u8 { col_border_muted() } else if kind == 4u8 { col_border_strong() } else { ui.Color.clear() }
     let st = v.style(ui.Style {
-        bg: .Some(base), hover_bg: .Some(hover), radius: 6.0,
+        bg: .Some(base), hover_bg: .Some(hover), radius: 5.0,
         border_w: bw, border: .Some(bcol), hover_border: .Some(col_border_strong()),
-        pad: ui.Insets.xy(8.0, 0.0),
-        font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(6.0, 0.0),
+        font: ui.Font.sized(10.5, ui.FACE_MEDIUM),
         color: .Some(txt_col),
     })
     let label_st = v.style(ui.Style {
-        font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
+        font: ui.Font.sized(10.5, ui.FACE_MEDIUM),
         color: .Some(txt_col),
     })
-    v.col(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+    v.col(key, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         v.label_styled(label, label_st)
     }
@@ -158,12 +155,12 @@ fn icon_chip<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, move msg: M)
     let bw: f32 = if kind == 1u8 { 1.0 } else { 0.0 }
     let bcol = if kind == 1u8 { col_border_muted() } else { ui.Color.clear() }
     let st = v.style(ui.Style {
-        bg: .Some(base), hover_bg: .Some(hover), radius: 7.0,
+        bg: .Some(base), hover_bg: .Some(hover), radius: 6.0,
         border_w: bw, border: .Some(bcol), hover_border: .Some(col_border_strong()),
     })
-    v.col(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+    v.col(key, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
-        v.icon("ico", symbol, ui.Size.new(15.0, 15.0), icon_spec(ic))
+        v.icon("ico", symbol, ui.Size.new(13.0, 13.0), icon_spec(ic))
     }
 }
 
@@ -174,17 +171,17 @@ fn switch_ctl<M>(mut v: ui.View<M>, key: str, on: bool, move msg: M) {
     let track_hover = if on { ui.Color.over_srgb(blue, col_text(), 0.12) } else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.16) }
     let track_border = if on { ui.Color.from_rgb(0x7698fd, 0.65) } else { col_border_muted() }
     let track_st = v.style(ui.Style {
-        bg: .Some(track_bg), hover_bg: .Some(track_hover), radius: 12.0,
+        bg: .Some(track_bg), hover_bg: .Some(track_hover), radius: 10.0,
         border_w: 1.0, border: .Some(track_border), pad: ui.Insets.all(2.0),
     })
     let knob_bg = if on { col_text() } else { col_muted() }
-    let knob_st = v.style(ui.Style { bg: .Some(knob_bg), radius: 10.0 })
+    let knob_st = v.style(ui.Style { bg: .Some(knob_bg), radius: 8.0 })
     v.row(key, ui.Box {
-        w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 24.0 },
+        w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 },
         align: if on { .End } else { .Start }, style: track_st,
     }) { mut v =>
         v.on_click(move msg)
-        v.rect("knob", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: knob_st })
+        v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob_st })
     }
 }
 
@@ -195,25 +192,25 @@ fn switch_ctl<M>(mut v: ui.View<M>, key: str, on: bool, move msg: M) {
 pub fn draw_main(_w: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
     let vw = v.vp().w
     let vh = v.vp().h
-    let side_w: f32 = 246.0
-    let top_h: f32 = 53.0
-    let comp_h: f32 = 78.0
+    let side_w: f32 = 204.0
+    let top_h: f32 = 41.0
+    let comp_h: f32 = 50.0
     let root_st = v.style(ui.Style { bg: .Some(col_root()) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            let body_st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 10.0, bottom: 10.0 } })
+            let body_st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 6.0 } })
             v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: body_st }) { mut v =>
                 draw_sidebar(s, mut v)
                 let panel_st = v.style(ui.Style {
-                    bg: .Some(col_bg()), radius: 16.0,
+                    bg: .Some(col_bg()), radius: 8.0,
                     border_w: 1.0, border: .Some(col_border_muted()),
-                    shadow_blur: 28.0, shadow_dy: 4.0, shadow_alpha: 0.35,
+                    shadow_blur: 14.0, shadow_dy: 2.0, shadow_alpha: 0.25,
                     clip_children: true,
                 })
                 v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panel_st }) { mut v =>
                     draw_topbar(s, mut v)
                     hairline(mut v, "topbar_rule")
-                    draw_panes(s, mut v, vw - side_w - 10.0, vh - 20.0 - top_h - comp_h)
+                    draw_panes(s, mut v, vw - side_w - 6.0, vh - 12.0 - top_h - comp_h)
                     draw_composer(s, mut v)
                 }
             }
@@ -233,27 +230,27 @@ pub fn draw_main(_w: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
 }
 
 fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
-    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 } })
-    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 6.0, align: .Center, style: bar_st }) { mut v =>
+    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 4.0, align: .Center, style: bar_st }) { mut v =>
         for i in 0..s.tabs.len() {
             let active = i == s.active_tab
             let tab = s.tabs[i]
             let tab_bg = if active { col_raised() } else { ui.Color.clear() }
             let tab_hover = if active { ui.Color.over_srgb(col_raised(), col_text(), 0.06) } else { col_hover() }
             let tab_st = v.style(ui.Style {
-                bg: .Some(tab_bg), hover_bg: .Some(tab_hover), radius: 8.0,
-                pad: ui.Insets.xy(12.0, 0.0),
+                bg: .Some(tab_bg), hover_bg: .Some(tab_hover), radius: 6.0,
+                pad: ui.Insets { left: 9.0, top: 0.0, right: 4.0, bottom: 0.0 },
                 border_w: if active { 1.0 } else { 0.0 }, border: .Some(col_border_muted()),
                 hover_border: .Some(col_border_muted()),
             })
             let lbl = tab_label(tab)
-            v.row_ix(1000u64 + i, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, style: tab_st }) { mut v =>
+            v.row_ix(1000u64 + i, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, style: tab_st }) { mut v =>
                 v.on_click(.SelectTab { ix: i })
                 if active {
-                    let dot_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 3.5 })
-                    v.rect("tab_mark", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
+                    let dot_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 2.5 })
+                    v.rect("tab_mark", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: dot_st })
                 }
-                v.text("lbl", lbl, v.style(ui.Style { font: ui.Font.sized(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(if active { col_text() } else { col_muted() }) }))
+                v.text("lbl", lbl, v.style(ui.Style { font: ui.Font.sized(11.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(if active { col_text() } else { col_muted() }) }))
                 if s.tabs.len() > 1u64 {
                     chip_small(mut v, "tab_close", "×", 0u8, .CloseTab { ix: i })
                 }
@@ -262,26 +259,26 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
         icon_chip(mut v, "tab_add", "plus", 0u8, .OpenNewTabPicker)
         v.space()
         let on_col = if s.online { col_success() } else { col_faint() }
-        let on_st = v.style(ui.Style { bg: .Some(on_col), radius: 4.0 })
-        v.rect("net_dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: on_st })
-        let status_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(if s.online { col_muted() } else { col_dim() }) })
+        let on_st = v.style(ui.Style { bg: .Some(on_col), radius: 3.0 })
+        v.rect("net_dot", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: on_st })
+        let status_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(if s.online { col_dim() } else { col_dim() }) })
         v.text("status", if s.online { "Connected".clone() } else { s.status_text.clone() }, status_st)
-        v.spacer("hspace", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+        v.spacer("hspace", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
         let search_st = v.style(ui.Style {
-            bg: .Some(ui.Color.clear()), hover_bg: .Some(col_hover()), radius: 7.0,
-            pad: ui.Insets.xy(9.0, 0.0),
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(col_hover()), radius: 6.0,
+            pad: ui.Insets.xy(7.0, 0.0),
         })
-        v.row("search_btn", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, style: search_st }) { mut v =>
+        v.row("search_btn", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 5.0, align: .Center, style: search_st }) { mut v =>
             v.on_click(.OpenSearch)
-            v.icon("search_ico", "magnifyingglass", ui.Size.new(12.0, 12.0), icon_spec(col_muted()))
-            v.text("search_lbl", "Search", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_muted()) }))
+            v.icon("search_ico", "magnifyingglass", ui.Size.new(11.0, 11.0), icon_spec(col_dim()))
+            v.text("search_lbl", "Search", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_muted()) }))
             let kbd_st = v.style(ui.Style {
                 bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.06)), radius: 4.0,
                 border_w: 1.0, border: .Some(col_border_muted()),
-                pad: ui.Insets.xy(5.0, 1.0),
+                pad: ui.Insets.xy(4.0, 0.0),
             })
             v.col("kbd", ui.Box { w: .Hug, h: .Hug, style: kbd_st, align: .Center, justify: .Center }, |mut v| {
-                v.text("k", "⌘F", v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                v.text("k", "⌘F", v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
             })
         }
         if s.account_login.len > 0u64 {
@@ -298,47 +295,43 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
 fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
     let side_st = v.style(ui.Style {
         bg: .Some(col_side()),
-        pad: ui.Insets { left: 14.0, top: 36.0, right: 10.0, bottom: 12.0 },
+        pad: ui.Insets { left: 10.0, top: 28.0, right: 8.0, bottom: 8.0 },
     })
-    v.col("sidebar", ui.Box { w: .Fixed { pt: 246.0 }, h: .Fill, gap: 14.0, style: side_st }) { mut v =>
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 204.0 }, h: .Fill, gap: 8.0, style: side_st }) { mut v =>
         // Brand.
-        v.row("brand_row", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
-            let mark_st = v.style(ui.Style {
-                bg: .Some(col_accent()), radius: 7.0,
-                gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0xff7a5e, 1.0), to: ui.Color.from_rgb(0xee462d, 1.0), vertical: true }),
-                shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.30,
-            })
-            v.col("brand_mark", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
-                v.icon("brand_ico", "bubble.left.fill", ui.Size.new(13.0, 13.0), icon_spec(col_ink()))
+        v.row("brand_row", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+            let mark_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 5.0 })
+            v.col("brand_mark", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
+                v.icon("brand_ico", "bubble.left.fill", ui.Size.new(10.0, 10.0), icon_spec(col_ink()))
             }
             v.col("brand_copy", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
-                v.text("brand", "blood chat", v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
+                v.text("brand", "blood chat", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
                 v.text("brand_sub", "TWITCH CHAT", v.style(ui.Style { font: caps_font(), color: .Some(col_faint()) }))
             }
             v.space()
             let vtxt = "v0.1"
-            v.text("ver", vtxt, v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_faint()) }))
+            v.text("ver", vtxt, v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MEDIUM), color: .Some(col_faint()) }))
         }
         // Join field.
         let input_st = v.style(ui.Style {
-            bg: .Some(col_bg()), hover_bg: .Some(col_raised()), radius: 8.0,
+            bg: .Some(col_bg()), hover_bg: .Some(col_raised()), radius: 6.0,
             border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
             color: .Some(col_text()),
-            font: ui.Font.sized(12.5, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 0.0),
+            font: ui.Font.sized(11.5, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0),
         })
-        v.row("join_row", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center }) { mut v =>
-            v.text_field("join_input", "Join channel", s.join_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, font: .Some(ui.Font.sized(12.5, ui.FACE_REGULAR)), style: input_st }, |move change| .FieldChanged { which: FIELD_JOIN, change })
+        v.row("join_row", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center }) { mut v =>
+            v.text_field("join_input", "Join channel", s.join_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, font: .Some(ui.Font.sized(11.5, ui.FACE_REGULAR)), style: input_st }, |move change| .FieldChanged { which: FIELD_JOIN, change })
             v.on_key(ui.KeyIn.Enter, ui.Mods {}, .JoinInputSubmit)
-            chip(mut v, "join_btn", "Join", 1u8, .JoinButton)
+            chip_small(mut v, "join_btn", "Join", 1u8, .JoinButton)
         }
         // Channels section.
         v.row("ch_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 4.0, top: 2.0, right: 4.0, bottom: 0.0 } }) }) { mut v =>
             v.text("label", "CHANNELS", v.style(ui.Style { font: caps_font(), color: .Some(col_dim()) }))
             v.space()
             let n = fmt_usize(s.joined.len())
-            v.text("count", n, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+            v.text("count", n, v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
         }
-        v.col("channel_list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.col("channel_list", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
             for i in 0..s.joined.len() {
                 let ch = s.joined[i].clone()
                 let on = channel_on_screen(s, ch.clone())
@@ -347,70 +340,70 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
                 let row_bg = if on { col_raised() } else { ui.Color.clear() }
                 let row_hover = if on { ui.Color.over_srgb(col_raised(), col_text(), 0.06) } else { col_hover() }
                 let row_st = v.style(ui.Style {
-                    bg: .Some(row_bg), hover_bg: .Some(row_hover), radius: 8.0,
+                    bg: .Some(row_bg), hover_bg: .Some(row_hover), radius: 5.0,
                     border_w: if on { 1.0 } else { 0.0 }, border: .Some(col_border_muted()),
                     hover_border: .Some(col_border_muted()),
-                    pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 },
+                    pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 },
                 })
-                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(.OpenChannel { channel: ch.clone() })
-                    v.icon("hash", "number", ui.Size.new(12.0, 12.0), icon_spec(if on { col_accent() } else { col_faint() }))
-                    let name_st = v.style(ui.Style { font: ui.Font.sized(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(if on { col_text() } else { col_muted() }) })
+                    v.icon("hash", "number", ui.Size.new(10.0, 10.0), icon_spec(if on { col_accent() } else { col_faint() }))
+                    let name_st = v.style(ui.Style { font: ui.Font.sized(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(if on { col_text() } else { col_muted() }) })
                     v.text("name", ch.clone(), name_st)
                     v.space()
                     if unread_hl > 0u64 {
                         let cnt = fmt_usize(unread_hl)
                         let cnt_text: str = "@"
                         cnt_text.push(cnt)
-                        let hb_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 9.0, pad: ui.Insets.xy(6.0, 2.0) })
+                        let hb_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 7.0, pad: ui.Insets.xy(5.0, 1.0) })
                         v.col("hl_badge", ui.Box { w: .Hug, h: .Hug, style: hb_st, align: .Center, justify: .Center }) { mut v =>
-                            v.text("n", cnt_text, v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_BOLD), color: .Some(col_on_accent()) }))
+                            v.text("n", cnt_text, v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_BOLD), color: .Some(col_on_accent()) }))
                         }
                     } else if unread > 0u64 {
                         let cnt = fmt_usize(unread)
-                        v.text("unread", cnt, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                        v.text("unread", cnt, v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
                     }
                     chip_small(mut v, "leave", "×", 0u8, .LeaveChannel { channel: ch.clone() })
                 }
             }
         }
         v.space()
-        // Account card.
+        // Compact account card.
         let acct_st = v.style(ui.Style {
-            bg: .Some(col_bg()), hover_bg: .Some(col_surface()), radius: 12.0,
+            bg: .Some(col_bg()), hover_bg: .Some(col_surface()), radius: 8.0,
             border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
-            pad: ui.Insets.all(12.0),
+            pad: ui.Insets.all(8.0),
         })
         v.col("account", ui.Box { w: .Fill, h: .Hug, style: acct_st }) { mut v =>
             v.on_click(.OpenAccount)
-            v.row("acct_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.row("acct_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 let av_bg = if s.account_login.len > 0u64 { col_accent() } else { col_raised() }
-                let av_st = v.style(ui.Style { bg: .Some(av_bg), radius: 17.0 })
-                v.col("avatar", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: av_st }) { mut v =>
+                let av_st = v.style(ui.Style { bg: .Some(av_bg), radius: 13.0 })
+                v.col("avatar", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: av_st }) { mut v =>
                     if s.account_login.len > 0u64 {
                         let initial = std.text.ascii_upper_str(s.account_login[0u64..1u64].clone())
-                        v.text("initial", initial, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(col_on_accent()) }))
+                        v.text("initial", initial, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(col_on_accent()) }))
                     } else {
-                        v.icon("person", "person.fill", ui.Size.new(15.0, 15.0), icon_spec(col_dim()))
+                        v.icon("person", "person.fill", ui.Size.new(12.0, 12.0), icon_spec(col_dim()))
                     }
                 }
-                v.col("acct_text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                v.col("acct_text", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
                     let nm = if s.account_login.len > 0u64 { cat2("@", s.account_login.clone()) } else { "Not signed in" }
-                    v.text("name", nm, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(if s.account_login.len > 0u64 { col_text() } else { col_muted() }) }))
-                    let sub = if s.account_login.len > 0u64 { "Signed in · can send".clone() } else { "Sign in to send messages".clone() }
-                    v.text("sub", sub, v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                    v.text("name", nm, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if s.account_login.len > 0u64 { col_text() } else { col_muted() }) }))
+                    let sub = if s.account_login.len > 0u64 { "Signed in · can send".clone() } else { "Sign in to send".clone() }
+                    v.text("sub", sub, v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
                 }
-                v.icon("chev", "chevron.right", ui.Size.new(10.0, 10.0), icon_spec(col_faint()))
+                v.icon("chev", "chevron.right", ui.Size.new(9.0, 9.0), icon_spec(col_faint()))
             }
         }
         let set_st = v.style(ui.Style {
-            bg: .Some(ui.Color.clear()), hover_bg: .Some(col_hover()), radius: 8.0,
-            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 },
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(col_hover()), radius: 6.0,
+            pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 },
         })
-        v.row("side_actions", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 9.0, align: .Center, style: set_st }) { mut v =>
+        v.row("side_actions", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, style: set_st }) { mut v =>
             v.on_click(.OpenSettings)
-            v.icon("set_ico", "gearshape", ui.Size.new(13.0, 13.0), icon_spec(col_muted()))
-            v.text("set_lbl", "Settings", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_muted()) }))
+            v.icon("set_ico", "gearshape", ui.Size.new(12.0, 12.0), icon_spec(col_dim()))
+            v.text("set_lbl", "Settings", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_muted()) }))
         }
     }
 }
@@ -452,20 +445,19 @@ fn draw_panes(s: AppState, mut v: ui.View<Msg>, main_w: f32, pane_h: f32) {
 }
 
 fn draw_pane_header(s: AppState, mut v: ui.View<Msg>, ti: u64, pi: u64, pane: PaneState, active: bool, n_panes: u64) {
-    let hb = ui.Color.clear()
-    let h_st = v.style(ui.Style { bg: .Some(hb), pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } })
-    v.row("pane_head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, style: h_st }) { mut v =>
-        v.icon("hash", "number", ui.Size.new(14.0, 14.0), icon_spec(if active { col_accent() } else { col_dim() }))
+    let h_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+    v.row("pane_head", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, style: h_st }) { mut v =>
+        v.icon("hash", "number", ui.Size.new(11.0, 11.0), icon_spec(if active { col_accent() } else { col_dim() }))
         let nm = pane.channel.clone()
-        v.text("name", nm, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(if active { col_text() } else { col_muted() }) }))
+        v.text("name", nm, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(if active { col_text() } else { col_muted() }) }))
         if pane.paused {
             let paused_st = v.style(ui.Style {
-                bg: .Some(ui.Color.over_srgb(col_bg(), col_accent(), 0.14)), radius: 5.0,
+                bg: .Some(ui.Color.over_srgb(col_bg(), col_accent(), 0.14)), radius: 4.0,
                 border_w: 1.0, border: .Some(ui.Color.over_srgb(col_bg(), col_accent(), 0.30)),
-                pad: ui.Insets.xy(7.0, 2.0),
+                pad: ui.Insets.xy(5.0, 1.0),
             })
             v.col("paused_pill", ui.Box { w: .Hug, h: .Hug, style: paused_st }, |mut v| {
-                v.text("t", "Paused", v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), color: .Some(col_accent_soft()) }))
+                v.text("t", "Paused", v.style(ui.Style { font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD), color: .Some(col_accent_soft()) }))
             })
         }
         v.space()
@@ -478,7 +470,7 @@ fn draw_pane_header(s: AppState, mut v: ui.View<Msg>, ti: u64, pi: u64, pane: Pa
             chip_small(mut v, "close_pane", "×", 0u8, .ClosePane { tab: ti, pane: pi })
         }
     }
-    inset_hairline(mut v, "pane_rule", 16.0)
+    inset_hairline(mut v, "pane_rule", 10.0)
 }
 
 fn emote_frame_id(s: AppState, url: str) -> ui.ImageId {
@@ -537,24 +529,24 @@ fn draw_chat(s: AppState, mut v: ui.View<Msg>, pane: PaneState, active: bool, co
     let ch = pane.channel
     let has_msgs = if s.channels.get_view(ch) is .Some(cs) { cs.messages.len() > 0u64 } else { false }
     if !has_msgs {
-        v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+        v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
             let mark_st = v.style(ui.Style {
-                bg: .Some(col_surface()), radius: 14.0,
+                bg: .Some(col_surface()), radius: 8.0,
                 border_w: 1.0, border: .Some(col_border_muted()),
             })
-            v.col("empty_mark", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
-                v.icon("empty_ico", "number", ui.Size.new(20.0, 20.0), icon_spec(col_accent()))
+            v.col("empty_mark", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
+                v.icon("empty_ico", "number", ui.Size.new(16.0, 16.0), icon_spec(col_accent()))
             }
             let head: str = "Waiting for #"
             head.push(ch.clone())
-            v.text("head", head, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
+            v.text("head", head, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
             let sub = if s.online { "Messages will appear here as they arrive." } else { "Connecting to Twitch chat…" }
-            v.text("sub", sub, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+            v.text("sub", sub, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
         }
         return
     }
-    let chat_st = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 10.0, right: 16.0, bottom: 8.0 }, clip_children: true })
-    v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 3.0, justify: .End, style: chat_st }) { mut v =>
+    let chat_st = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 6.0, right: 6.0, bottom: 4.0 }, clip_children: true })
+    v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 1.0, justify: .End, style: chat_st }) { mut v =>
         if s.channels.get_view(ch) is .Some(cs) {
             let n = cs.messages.len()
             let mut_end = n
@@ -565,7 +557,7 @@ fn draw_chat(s: AppState, mut v: ui.View<Msg>, pane: PaneState, active: bool, co
                 }
                 mut_end = cnt
             }
-            let max_rows: u64 = 64u64
+            let max_rows: u64 = 80u64
             let start = if mut_end > max_rows { mut_end - max_rows } else { 0u64 }
             for i in start..mut_end {
                 draw_message(s, mut v, ch.clone(), cs.messages[i], active, content_w)
@@ -610,7 +602,7 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
     let pt = s.settings.font_pt.to_f32()
     let bf = ui.Font.sized(pt, ui.FACE_REGULAR)
     let af = ui.Font.sized(pt, ui.FACE_SEMIBOLD)
-    let badge_f = ui.Font.sized(9.5, ui.FACE_BOLD)
+    let badge_f = ui.Font.sized(8.5, ui.FACE_BOLD)
     let author_rgb = if msg.color != 0u32 { msg.color } else { fallback_color(msg.author.clone()) }
     let is_action = msg.kind == MSG_ACTION
 
@@ -619,7 +611,7 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
     for bi in 0..msg.badges.len() {
         let label = badge_label(msg.badges[bi].name.clone())
         if label.len == 0u64 { continue }
-        let bw = v.measure_text(label.clone(), badge_f) + 13.0
+        let bw = v.measure_text(label.clone(), badge_f) + 10.0
         pieces.push(Piece { kind: 2u8, text: label, url: "", color: 0u32, tone: badge_tone(msg.badges[bi].name.clone()), width: bw })
     }
     let aname = msg.display.clone()
@@ -635,7 +627,7 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
         if tok.kind == TOK_TWITCH_EMOTE {
             let url = twitch_emote_url(tok.id.clone())
             if s.settings.provider_twitch && s.images.contains(url.clone()) {
-                pieces.push(Piece { kind: 3u8, text: tok.text.clone(), url: url.clone(), color: 0u32, tone: 0u8, width: 30.0 })
+                pieces.push(Piece { kind: 3u8, text: tok.text.clone(), url: url.clone(), color: 0u32, tone: 0u8, width: 26.0 })
             } else {
                 let w = v.measure_text(tok.text.clone(), bf)
                 pieces.push(Piece { kind: 0u8, text: tok.text.clone(), url: "", color: if is_action { author_rgb } else { TEXT_RGB }, tone: 0u8, width: w })
@@ -643,14 +635,14 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
         } else {
             let url = resolve_emote_url(s, channel.clone(), tok.text.clone())
             if url.len > 0u64 && s.images.contains(url.clone()) {
-                pieces.push(Piece { kind: 3u8, text: tok.text.clone(), url: url.clone(), color: 0u32, tone: 0u8, width: 30.0 })
+                pieces.push(Piece { kind: 3u8, text: tok.text.clone(), url: url.clone(), color: 0u32, tone: 0u8, width: 26.0 })
             } else {
                 let w = v.measure_text(tok.text.clone(), bf)
                 pieces.push(Piece { kind: 0u8, text: tok.text.clone(), url: "", color: if is_action { author_rgb } else { TEXT_RGB }, tone: 0u8, width: w })
             }
         }
     }
-    let avail = if content_w - 96.0 > 80.0 { content_w - 96.0 } else { 80.0 }
+    let avail = if content_w - 60.0 > 80.0 { content_w - 60.0 } else { 80.0 }
     let space_w = v.measure_text(" ", bf)
     let cur: Vec<Seg> = []
     let cur_w: f32 = 0.0
@@ -673,7 +665,7 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
                     cur_w += add
                 }
             } else {
-                let gap: f32 = if cur.len() > 0u64 { 3.0 } else { 0.0 }
+                let gap: f32 = if cur.len() > 0u64 { 2.0 } else { 0.0 }
                 if cur_w + gap + p.width > avail && cur.len() > 0u64 {
                     let old = std.mem.replace(mut cur, Vec.new<Seg>())
                     lines.push(move old)
@@ -685,7 +677,7 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
                 }
             }
         } else {
-            let mut_gap: f32 = if cur.len() > 0u64 { 3.0 } else { 0.0 }
+            let mut_gap: f32 = if cur.len() > 0u64 { 2.0 } else { 0.0 }
             if cur_w + mut_gap + p.width > avail && cur.len() > 0u64 {
                 let old = std.mem.replace(mut cur, Vec.new<Seg>())
                 lines.push(move old)
@@ -713,18 +705,18 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
     } else {
         ui.Color.over_srgb(col_bg(), col_text(), 0.04)
     }
-    let row_st = v.style(ui.Style { bg: .Some(row_bg), hover_bg: .Some(hover_bg), radius: 8.0, pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0 } })
+    let row_st = v.style(ui.Style { bg: .Some(row_bg), hover_bg: .Some(hover_bg), radius: 5.0, pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 2.0 } })
     v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: row_st }) { mut v =>
-        v.row("msg", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+        v.row("msg", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
             if s.settings.timestamps {
-                let ts_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
-                v.col("ts", ui.Box { w: .Fixed { pt: 36.0 }, h: .Hug, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) }) }) { mut v =>
+                let ts_st = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
+                v.col("ts", ui.Box { w: .Fixed { pt: 30.0 }, h: .Hug, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 2.5) }) }) { mut v =>
                     v.text("t", msg.time.clone(), ts_st)
                 }
             }
-            v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 for li in 0..lines.len() {
-                    v.row_ix(li, ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                    v.row_ix(li, ui.Box { w: .Fill, h: .Hug, gap: 2.5, align: .Center }) { mut v =>
                         let line = lines[li]
                         for si in 0..line.len() {
                             let seg = line[si]
@@ -745,14 +737,14 @@ fn draw_seg(s: AppState, mut v: ui.View<Msg>, si: u64, seg: Seg, bf: ui.Font, af
             if img.is_none() {
                 v.text("fb", seg.text.clone(), v.style(ui.Style { font: bf, color: .Some(col_muted()) }))
             } else {
-                v.image("img", ui.Size.new(30.0, 30.0), img)
+                v.image("img", ui.Size.new(26.0, 26.0), img)
             }
         })
     } else if seg.kind == 2u8 {
         let fg = tone_color(seg.tone)
         let bg = ui.Color.over_srgb(col_surface(), fg, 0.16)
         let bc = ui.Color.over_srgb(col_bg(), fg, 0.32)
-        let b_st = v.style(ui.Style { bg: .Some(bg), radius: 5.0, border_w: 1.0, border: .Some(bc), pad: ui.Insets.xy(6.0, 2.0) })
+        let b_st = v.style(ui.Style { bg: .Some(bg), radius: 3.0, border_w: 1.0, border: .Some(bc), pad: ui.Insets.xy(4.0, 1.0) })
         let t_st = v.style(ui.Style { font: badge_f, color: .Some(fg) })
         v.col_ix(si, ui.Box { w: .Hug, h: .Hug, style: b_st, align: .Center, justify: .Center }, |mut v| {
             v.text("t", seg.text.clone(), t_st)
@@ -770,13 +762,13 @@ fn draw_seg(s: AppState, mut v: ui.View<Msg>, si: u64, seg: Seg, bf: ui.Font, af
 fn draw_system_message(s: AppState, mut v: ui.View<Msg>, msg: ChatMessage, ix: u64, content_w: f32) {
     let accent = msg.kind == MSG_ACCENT
     let row_bg = if accent { ui.Color.over_srgb(col_bg(), col_accent(), 0.08) } else { ui.Color.clear() }
-    let row_st = v.style(ui.Style { bg: .Some(row_bg), radius: 8.0, pad: ui.Insets.xy(8.0, 3.0) })
-    let t_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if accent { col_accent_soft() } else { col_dim() }) })
+    let row_st = v.style(ui.Style { bg: .Some(row_bg), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0) })
+    let t_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(if accent { col_accent_soft() } else { col_dim() }) })
     v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, style: row_st }) { mut v =>
         v.row("sys", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
             if s.settings.timestamps {
-                let ts_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
-                v.col("ts", ui.Box { w: .Fixed { pt: 36.0 }, h: .Hug, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 2.0) }) }) { mut v =>
+                let ts_st = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
+                v.col("ts", ui.Box { w: .Fixed { pt: 30.0 }, h: .Hug, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 2.0) }) }) { mut v =>
                     v.text("t", msg.time.clone(), ts_st)
                 }
             }
@@ -794,17 +786,16 @@ fn draw_system_message(s: AppState, mut v: ui.View<Msg>, msg: ChatMessage, ix: u
 
 fn draw_composer(s: AppState, mut v: ui.View<Msg>) {
     let ch = active_channel(s)
-    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 14.0 } })
-    v.row("composer_bar", ui.Box { w: .Fill, h: .Fixed { pt: 78.0 }, gap: 0.0, align: .Center, style: bar_st }) { mut v =>
+    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 6.0, top: 4.0, right: 6.0, bottom: 8.0 } })
+    v.row("composer_bar", ui.Box { w: .Fill, h: .Fixed { pt: 50.0 }, gap: 0.0, align: .Center, style: bar_st }) { mut v =>
         let shell_st = v.style(ui.Style {
-            bg: .Some(col_surface()), hover_bg: .Some(col_surface()), radius: 12.0,
-            border_w: 1.0, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
-            pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 },
-            shadow_blur: 18.0, shadow_dy: 2.0, shadow_alpha: 0.25,
+            bg: .Some(col_surface()), hover_bg: .Some(col_surface()), radius: 8.0,
+            border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 },
         })
-        v.row("composer_shell", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, gap: 8.0, align: .Center, style: shell_st }) { mut v =>
+        v.row("composer_shell", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 4.0, align: .Center, style: shell_st }) { mut v =>
             let input_st = v.style(ui.Style {
-                bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), radius: 8.0,
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), radius: 6.0,
                 border_w: 0.0, color: .Some(col_text()),
                 font: body_font(s), pad: ui.Insets.xy(0.0, 0.0),
             })
@@ -813,7 +804,7 @@ fn draw_composer(s: AppState, mut v: ui.View<Msg>) {
                 s2.push(ch.clone())
                 s2
             } else { "Join a channel to chat".clone() }
-            let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 44.0 }, font: .Some(body_font(s)), style: input_st }
+            let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, font: .Some(body_font(s)), style: input_st }
             v.text_field("composer_field", placeholder, s.composer, spec, |move change| .ComposerChanged { change })
             v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ComposerSubmit)
             v.on_key(ui.KeyIn.Tab, ui.Mods {}, .ComposerComplete)
@@ -836,19 +827,19 @@ fn draw_toast(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                 v.spacer("tl", .Fill, .Fixed { pt: 0.0 })
                 let ts = v.style(ui.Style {
                     overlay: true, blocks_input: false,
-                    bg: .Some(col_surface()), radius: 10.0, border_w: 1.0, border: .Some(col_border_strong()),
-                    shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.45,
-                    pad: ui.Insets.xy(16.0, 10.0),
+                    bg: .Some(col_surface()), radius: 8.0, border_w: 1.0, border: .Some(col_border_strong()),
+                    shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: 0.40,
+                    pad: ui.Insets.xy(12.0, 7.0),
                 })
-                v.row("toast", ui.Box { w: .Hug, h: .Hug, gap: 9.0, align: .Center, style: ts }) { mut v =>
+                v.row("toast", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, style: ts }) { mut v =>
                     v.on_click(.DismissToast)
-                    let dot_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 3.0 })
-                    v.rect("toast_dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
-                    v.text("t", s.toast.clone(), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                    let dot_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 2.5 })
+                    v.rect("toast_dot", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: dot_st })
+                    v.text("t", s.toast.clone(), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
                 }
                 v.spacer("tr", .Fill, .Fixed { pt: 0.0 })
             })
-            v.spacer("bottom", .Fixed { pt: 96.0 }, .Fill)
+            v.spacer("bottom", .Fixed { pt: 58.0 }, .Fill)
         })
     })
 }
@@ -904,19 +895,19 @@ fn card_h(vh: f32, want: f32) -> f32 {
 fn modal_card_st(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         overlay: true, blocks_input: true,
-        bg: .Some(col_bg()), radius: 16.0,
+        bg: .Some(col_bg()), radius: 12.0,
         border_w: 1.0, border: .Some(col_border_strong()),
-        shadow_blur: 60.0, shadow_dy: 20.0, shadow_alpha: 0.55,
-        pad: ui.Insets.all(24.0),
+        shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.50,
+        pad: ui.Insets.all(18.0),
     })
 }
 
 fn modal_title_row(mut v: ui.View<Msg>, title: str, sub: str) {
-    v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-        v.col("head_copy", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-            v.text("title", title, v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
+    v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.col("head_copy", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("title", title, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
             if sub.len > 0u64 {
-                v.text("sub", sub, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                v.text("sub", sub, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
             }
         }
         v.space()
@@ -925,7 +916,7 @@ fn modal_title_row(mut v: ui.View<Msg>, title: str, sub: str) {
 }
 
 fn section_label(mut v: ui.View<Msg>, title: str) {
-    v.text("section", title, v.style(ui.Style { font: caps_font(), color: .Some(col_dim()), pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
+    v.text("section", title, v.style(ui.Style { font: caps_font(), color: .Some(col_dim()), pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
 }
 
 fn field_label(mut v: ui.View<Msg>, title: str) {
@@ -936,10 +927,10 @@ fn field_label(mut v: ui.View<Msg>, title: str) {
 fn input_style(mut v: ui.View<Msg>, h: f32) -> ui.StyleId {
     let _ = h
     v.style(ui.Style {
-        bg: .Some(col_surface()), hover_bg: .Some(col_raised()), radius: 8.0,
+        bg: .Some(col_surface()), hover_bg: .Some(col_raised()), radius: 6.0,
         border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
         color: .Some(col_text()),
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 0.0),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0),
     })
 }
 
@@ -947,26 +938,26 @@ fn input_style(mut v: ui.View<Msg>, h: f32) -> ui.StyleId {
 fn input_style_card(mut v: ui.View<Msg>, h: f32) -> ui.StyleId {
     let _ = h
     v.style(ui.Style {
-        bg: .Some(col_bg()), hover_bg: .Some(col_raised()), radius: 8.0,
+        bg: .Some(col_bg()), hover_bg: .Some(col_raised()), radius: 6.0,
         border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
         color: .Some(col_text()),
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 0.0),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0),
     })
 }
 
 fn settings_card_st(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(col_surface()), radius: 12.0,
+        bg: .Some(col_surface()), radius: 8.0,
         border_w: 1.0, border: .Some(col_border_muted()),
     })
 }
 
 fn toggle_row(mut v: ui.View<Msg>, key: str, label: str, desc: str, on: bool, move msg: Msg) {
-    let row_st = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 11.0, right: 16.0, bottom: 11.0 } })
-    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, style: row_st }) { mut v =>
-        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            v.text("t", label, v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-            v.text("d", desc, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+    let row_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 7.0, right: 12.0, bottom: 7.0 } })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: row_st }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("t", label, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+            v.text("d", desc, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
         }
         switch_ctl(mut v, "switch", on, move msg)
     }
@@ -974,24 +965,24 @@ fn toggle_row(mut v: ui.View<Msg>, key: str, label: str, desc: str, on: bool, mo
 
 fn draw_settings_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     let st = modal_card_st(mut v)
-    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 720.0) }, h: .Fixed { pt: card_h(vh, 660.0) }, gap: 16.0, style: st }) { mut v =>
+    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 660.0) }, h: .Fixed { pt: card_h(vh, 600.0) }, gap: 12.0, style: st }) { mut v =>
         modal_title_row(mut v, "Settings", "Saved automatically")
-        v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 18.0 }, |mut v| {
+        v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
             section_label(mut v, "APPEARANCE")
             let cs = settings_card_st(mut v)
             v.col("appearance_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs }) { mut v =>
                 toggle_row(mut v, "set_ts", "Timestamps", "Show HH:MM beside each message", s.settings.timestamps, .ToggleSetting { which: SET_TIMESTAMPS })
-                inset_hairline(mut v, "sep_ts", 16.0)
+                inset_hairline(mut v, "sep_ts", 12.0)
                 toggle_row(mut v, "set_note", "Desktop notifications", "Notify when a highlight or mention arrives", s.settings.notifications, .ToggleSetting { which: SET_NOTIFICATIONS })
-                inset_hairline(mut v, "sep_note", 16.0)
-                let font_row_st = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 11.0, right: 16.0, bottom: 11.0 } })
-                v.row("font_row", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, style: font_row_st }) { mut v =>
-                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                        v.text("fl", "Chat font size", v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                        v.text("fd", "Text size for messages and the composer", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                inset_hairline(mut v, "sep_note", 12.0)
+                let font_row_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 7.0, right: 12.0, bottom: 7.0 } })
+                v.row("font_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: font_row_st }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("fl", "Chat font size", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                        v.text("fd", "Text size for messages and the composer", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
                     }
                     let seg_st = v.style(ui.Style {
-                        bg: .Some(col_bg()), radius: 9.0,
+                        bg: .Some(col_bg()), radius: 7.0,
                         border_w: 1.0, border: .Some(col_border_muted()),
                         pad: ui.Insets.all(2.0),
                     })
@@ -1007,53 +998,53 @@ fn draw_settings_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
             let cs2 = settings_card_st(mut v)
             v.col("providers_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs2 }) { mut v =>
                 toggle_row(mut v, "set_tw", "Twitch emotes", "Native Twitch emotes at the 2x size", s.settings.provider_twitch, .ToggleSetting { which: SET_TWITCH })
-                inset_hairline(mut v, "sep_tw", 16.0)
+                inset_hairline(mut v, "sep_tw", 12.0)
                 toggle_row(mut v, "set_bt", "BetterTTV", "Global and channel emotes", s.settings.provider_bttv, .ToggleSetting { which: SET_BTTV })
-                inset_hairline(mut v, "sep_bt", 16.0)
+                inset_hairline(mut v, "sep_bt", 12.0)
                 toggle_row(mut v, "set_fz", "FrankerFaceZ", "Global and channel emotes", s.settings.provider_ffz, .ToggleSetting { which: SET_FFZ })
-                inset_hairline(mut v, "sep_fz", 16.0)
+                inset_hairline(mut v, "sep_fz", 12.0)
                 toggle_row(mut v, "set_sv", "7TV", "Global and channel emotes", s.settings.provider_stv, .ToggleSetting { which: SET_STV })
             }
             section_label(mut v, "SIGNAL")
             let cs3 = settings_card_st(mut v)
             v.col("signal_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs3 }) { mut v =>
-                let sig_pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 12.0 } })
-                v.col("hl_block", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: sig_pad }) { mut v =>
+                let sig_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } })
+                v.col("hl_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: sig_pad }) { mut v =>
                     v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                        v.text("hl", "Highlight keywords", v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                        v.text("hld", "Comma separated · mentions of your login are always highlighted", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                        v.text("hl", "Highlight keywords", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                        v.text("hld", "Comma separated · mentions of your login are always highlighted", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
                     }
-                    let fst = input_style_card(mut v, 34.0)
-                    v.row("hl_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        v.text_field("hl_field", "Highlight keywords", s.highlight_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: fst }, |move change| .FieldChanged { which: FIELD_HIGHLIGHT, change })
+                    let fst = input_style_card(mut v, 30.0)
+                    v.row("hl_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.text_field("hl_field", "Highlight keywords", s.highlight_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: fst }, |move change| .FieldChanged { which: FIELD_HIGHLIGHT, change })
                         v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ApplyHighlights)
                         chip(mut v, "hl_apply", "Apply", 1u8, .ApplyHighlights)
                     }
                 }
-                inset_hairline(mut v, "sep_hl", 16.0)
-                v.col("ig_block", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 12.0 } }) }) { mut v =>
+                inset_hairline(mut v, "sep_hl", 12.0)
+                v.col("ig_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } }) }) { mut v =>
                     v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                        v.text("ig", "Ignored users", v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                        v.text("igd", "Comma separated logins · their messages are hidden", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                        v.text("ig", "Ignored users", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                        v.text("igd", "Comma separated logins · their messages are hidden", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
                     }
-                    v.row("ig_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        v.text_field("ig_field", "Ignored logins", s.ignore_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: input_style_card(mut v, 34.0) }, |move change| .FieldChanged { which: FIELD_IGNORE, change })
+                    v.row("ig_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.text_field("ig_field", "Ignored logins", s.ignore_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: input_style_card(mut v, 30.0) }, |move change| .FieldChanged { which: FIELD_IGNORE, change })
                         v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ApplyIgnores)
                         chip(mut v, "ig_apply", "Apply", 1u8, .ApplyIgnores)
                     }
                 }
             }
             if s.settings_msg.len > 0u64 {
-                v.text("settings_msg", s.settings_msg.clone(), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_muted()), pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
+                v.text("settings_msg", s.settings_msg.clone(), v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_muted()), pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
             }
             section_label(mut v, "BACKUP")
             let cs4 = settings_card_st(mut v)
             v.col("backup_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs4 }) { mut v =>
-                let bk_pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 12.0 } })
-                v.row("backup_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: bk_pad }) { mut v =>
-                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                        v.text("t", "Settings & layout files", v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                        v.text("d", "~/.config/blood-chat · settings.json, layout.json, account.json", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                let bk_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } })
+                v.row("backup_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: bk_pad }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("t", "Settings & layout files", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                        v.text("d", "~/.config/blood-chat · settings.json, layout.json, account.json", v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
                     }
                     chip(mut v, "export_btn", "Export…", 1u8, .ExportSettings)
                     chip(mut v, "import_btn", "Import…", 1u8, .ImportSettings)
@@ -1066,80 +1057,80 @@ fn draw_settings_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
 fn draw_account_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     let st = modal_card_st(mut v)
     let _ = vh
-    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 600.0) }, h: .Hug, gap: 14.0, style: st }) { mut v =>
+    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 540.0) }, h: .Hug, gap: 10.0, style: st }) { mut v =>
         modal_title_row(mut v, "Account", "Twitch")
         let intro = "Reading is anonymous. Sign in to send messages; only chat:read and chat:edit are requested."
-        v.text("intro", intro, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_muted()) }))
+        v.text("intro", intro, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_muted()) }))
         if s.account_login.len > 0u64 {
             let signed: str = "Signed in as @"
             signed.push(s.account_login.clone())
             let signed_st = v.style(ui.Style {
-                bg: .Some(col_surface()), radius: 12.0,
-                border_w: 1.0, border: .Some(col_border_muted()), pad: ui.Insets.all(14.0),
+                bg: .Some(col_surface()), radius: 8.0,
+                border_w: 1.0, border: .Some(col_border_muted()), pad: ui.Insets.all(10.0),
             })
             v.row("signed_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: signed_st }) { mut v =>
-                let dot_st = v.style(ui.Style { bg: .Some(col_success()), radius: 4.5 })
-                v.rect("dot", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: dot_st })
-                v.text("who", signed, v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                let dot_st = v.style(ui.Style { bg: .Some(col_success()), radius: 4.0 })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_st })
+                v.text("who", signed, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
                 v.space()
                 chip(mut v, "signout", "Sign out", 3u8, .AccountSignOut)
             }
         }
         field_label(mut v, "TWITCH APP CLIENT ID · OR SET BLOOD_CHAT_CLIENT_ID")
-        v.text_field("client_id_field", "Twitch client ID", s.client_id_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: input_style(mut v, 38.0) }, |move change| .FieldChanged { which: FIELD_CLIENT, change })
+        v.text_field("client_id_field", "Twitch client ID", s.client_id_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: input_style(mut v, 32.0) }, |move change| .FieldChanged { which: FIELD_CLIENT, change })
         if s.auth_waiting {
             let dev_st = v.style(ui.Style {
-                bg: .Some(col_surface()), radius: 12.0,
-                border_w: 1.0, border: .Some(col_border_muted()), pad: ui.Insets.all(16.0),
+                bg: .Some(col_surface()), radius: 8.0,
+                border_w: 1.0, border: .Some(col_border_muted()), pad: ui.Insets.all(12.0),
             })
-            v.col("device_box", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: dev_st }, |mut v| {
-                v.text("dl", "Go to twitch.tv/activate and enter this code", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_muted()) }))
-                v.row("code_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                    v.text("code", s.device_code.clone(), v.style(ui.Style { font: ui.Font.sized(28.0, ui.FACE_BOLD), color: .Some(col_accent_soft()) }))
+            v.col("device_box", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: dev_st }, |mut v| {
+                v.text("dl", "Go to twitch.tv/activate and enter this code", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_muted()) }))
+                v.row("code_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("code", s.device_code.clone(), v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD), color: .Some(col_accent_soft()) }))
                     v.space()
                     chip(mut v, "open_activate", "Open activation page", 2u8, .OpenAuthUrl)
                 }
             })
         } else {
-            v.row("signin_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.row("signin_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 chip(mut v, "signin_tw", "Sign in with Twitch", 2u8, .AccountSignIn)
                 let hint = "Opens Twitch in your browser. You'll get a short code to enter."
-                v.text("hint", hint, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                v.text("hint", hint, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
             }
         }
         v.row("divider", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
             let line_st = v.style(ui.Style { bg: .Some(col_border_muted()) })
             v.rect("l", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
-            v.text("t", "OR PASTE A TOKEN", v.style(ui.Style { font: caps_font(), color: .Some(col_faint()) }))
+            v.text("t", "OR PASTE A TOKEN", v.style(ui.Style { font: caps_font(), color: .Some(col_dim()) }))
             v.rect("r", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
         }
-        v.text_field("token_field", "Access token", s.token_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: input_style(mut v, 38.0) }, |move change| .FieldChanged { which: FIELD_TOKEN, change })
-        v.row("token_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.text_field("token_field", "Access token", s.token_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: input_style(mut v, 32.0) }, |move change| .FieldChanged { which: FIELD_TOKEN, change })
+        v.row("token_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
             chip(mut v, "use_token", "Use token", 1u8, .AccountUseToken)
             let hint = "Needs chat:read and chat:edit. Stored locally with 0600 permissions."
-            v.text("hint", hint, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+            v.text("hint", hint, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
         }
         if s.account_msg.len > 0u64 {
-            v.text("acct_msg", s.account_msg.clone(), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_accent_soft()) }))
+            v.text("acct_msg", s.account_msg.clone(), v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_accent_soft()) }))
         }
     }
 }
 
 fn draw_search_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     let st = modal_card_st(mut v)
-    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 760.0) }, h: .Fixed { pt: card_h(vh, 620.0) }, gap: 14.0, style: st }) { mut v =>
+    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 680.0) }, h: .Fixed { pt: card_h(vh, 560.0) }, gap: 10.0, style: st }) { mut v =>
         modal_title_row(mut v, "Search chat", "Across every channel in this session")
-        v.text_field("search_field", "Search messages", s.search_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 40.0 }, font: .Some(ui.Font.sized(13.5, ui.FACE_REGULAR)), style: input_style(mut v, 40.0) }, |move change| .FieldChanged { which: FIELD_SEARCH, change })
+        v.text_field("search_field", "Search messages", s.search_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, font: .Some(ui.Font.sized(12.5, ui.FACE_REGULAR)), style: input_style(mut v, 34.0) }, |move change| .FieldChanged { which: FIELD_SEARCH, change })
         let count_line: str = if s.search_query.len == 0u64 { "Type to search every channel you've joined.".clone() } else if s.search_results.len() == 0u64 { "No messages matched.".clone() } else { cat2(fmt_usize(s.search_results.len()), " matches · click one to jump to its channel") }
-        v.text("count", count_line, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_dim()), pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
+        v.text("count", count_line, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()), pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
         if s.search_results.len() > 0u64 {
-            v.scroll("search_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
+            v.scroll("search_scroll", ui.Box { w: .Fill, h: .Fill, gap: 1.0 }, |mut v| {
                 for i in 0..s.search_results.len() {
                     let h = s.search_results[i]
                     let row_st = v.style(ui.Style {
-                        bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 8.0,
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 6.0,
                         border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(col_border_muted()),
-                        pad: ui.Insets { left: 12.0, top: 9.0, right: 12.0, bottom: 9.0 },
+                        pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0 },
                     })
                     v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: row_st }) { mut v =>
                         v.on_click(.SearchJump { channel: h.channel.clone(), seq: h.seq })
@@ -1149,8 +1140,8 @@ fn draw_search_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                         meta.push(h.time.clone())
                         meta.push("  ·  ")
                         meta.push(h.display.clone())
-                        v.text("meta", meta, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
-                        v.text("body", h.text.clone(), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_text()) }))
+                        v.text("meta", meta, v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                        v.text("body", h.text.clone(), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_text()) }))
                     }
                 }
             })
@@ -1163,7 +1154,7 @@ fn draw_picker_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     let title = if s.picker_new_tab { "New tab · choose a channel" } else { "Split view · choose a second channel" }
     let _ = vh
     let cur = active_channel(s)
-    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 460.0) }, h: .Fixed { pt: 420.0 }, gap: 14.0, style: st }) { mut v =>
+    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 400.0) }, h: .Fixed { pt: 360.0 }, gap: 10.0, style: st }) { mut v =>
         modal_title_row(mut v, title, "")
         v.scroll("picker_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
             for i in 0..s.joined.len() {
@@ -1171,14 +1162,14 @@ fn draw_picker_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                 let skip = if s.picker_new_tab { false } else { ch == cur }
                 if skip { continue }
                 let row_st = v.style(ui.Style {
-                    bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 8.0,
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 6.0,
                     border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(col_border_muted()),
-                    pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 0.0 },
+                    pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 },
                 })
-                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(.PickChannel { channel: ch.clone() })
-                    v.icon("hash", "number", ui.Size.new(13.0, 13.0), icon_spec(col_accent()))
-                    v.text("name", ch.clone(), v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                    v.icon("hash", "number", ui.Size.new(11.0, 11.0), icon_spec(col_accent()))
+                    v.text("name", ch.clone(), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
                     v.space()
                     v.icon("chev", "chevron.right", ui.Size.new(10.0, 10.0), icon_spec(col_faint()))
                 }
@@ -1191,11 +1182,11 @@ fn draw_emote_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     let st = modal_card_st(mut v)
     let sub: str = "#"
     sub.push(s.picker_channel.clone())
-    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 640.0) }, h: .Fixed { pt: card_h(vh, 580.0) }, gap: 14.0, style: st }) { mut v =>
+    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 560.0) }, h: .Fixed { pt: card_h(vh, 500.0) }, gap: 10.0, style: st }) { mut v =>
         modal_title_row(mut v, "Emotes", sub)
         if s.picker_items.len() == 0u64 {
             v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-                v.text("t", "No emotes loaded yet.", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                v.text("t", "No emotes loaded yet.", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
             })
         } else {
             let cols: u64 = 6u64
@@ -1208,11 +1199,11 @@ fn draw_emote_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                             if idx >= s.picker_items.len() { break }
                             let it = s.picker_items[idx]
                             let cell_st = v.style(ui.Style {
-                                bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 10.0,
+                                bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 6.0,
                                 border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(col_border_muted()),
-                                pad: ui.Insets.xy(4.0, 6.0),
+                                pad: ui.Insets.xy(3.0, 4.0),
                             })
-                            v.col_ix(c, ui.Box { w: .Fixed { pt: 90.0 }, h: .Fixed { pt: 76.0 }, gap: 4.0, align: .Center, justify: .Center, style: cell_st }) { mut v =>
+                            v.col_ix(c, ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 62.0 }, gap: 2.0, align: .Center, justify: .Center, style: cell_st }) { mut v =>
                                 let ins: str = if it.url.len > 0u64 { cat2(it.code.clone(), " ") } else { it.code.clone() }
                                 v.on_click(.InsertEmote { text: ins })
                                 if it.url.len > 0u64 {
@@ -1220,14 +1211,14 @@ fn draw_emote_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                                     if img.is_none() {
                                         v.text("fb", "…", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(col_dim()) }))
                                     } else {
-                                        v.image("img", ui.Size.new(34.0, 34.0), img)
+                                        v.image("img", ui.Size.new(28.0, 28.0), img)
                                     }
                                 } else {
-                                    v.text("big", it.code.clone(), v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_REGULAR), color: .Some(col_text()) }))
+                                    v.text("big", it.code.clone(), v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_REGULAR), color: .Some(col_text()) }))
                                 }
                                 let mut_lbl = it.label.clone()
                                 if mut_lbl.len > 12u64 { mut_lbl = mut_lbl[0u64..12u64].clone() }
-                                v.text("lbl", mut_lbl, v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                                v.text("lbl", mut_lbl, v.style(ui.Style { font: ui.Font.sized(8.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
                             }
                         }
                     })
