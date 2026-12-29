@@ -10,11 +10,11 @@ fn col_side() -> ui.Color { ui.Color.from_rgb(0x080808, 1.0) }
 fn col_surface() -> ui.Color { ui.Color.from_rgb(0x1c1c1c, 1.0) }
 fn col_raised() -> ui.Color { ui.Color.from_rgb(0x242424, 1.0) }
 
-// Alpha overlays and borders (white at 6%, 8%, 10%, 20%).
-fn col_hover() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.06) }
-fn col_border_muted() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.08) }
-fn col_border() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.10) }
-fn col_border_strong() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.20) }
+// Low-contrast overlays and hairlines (linear alpha calibrated for dark surfaces).
+fn col_hover() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.010) }
+fn col_border_muted() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.010) }
+fn col_border() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.016) }
+fn col_border_strong() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.038) }
 
 // Text.
 fn col_text() -> ui.Color { ui.Color.from_rgb(0xfafafa, 1.0) }
@@ -90,19 +90,19 @@ fn inset_hairline<M>(mut v: ui.View<M>, key: str, inset: f32) {
 /// A clickable text control. kind: 0 ghost, 1 neutral, 2 contrast/primary, 3 danger ghost, 4 selected.
 fn chip<M>(mut v: ui.View<M>, key: str, label: str, kind: u8, move msg: M) {
     let base = if kind == 2u8 { col_contrast() }
-        else if kind == 1u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.06) }
-        else if kind == 4u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.12) }
+        else if kind == 1u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.009) }
+        else if kind == 4u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.018) }
         else { ui.Color.clear() }
     let hover = if kind == 2u8 {
         ui.Color.over_srgb(col_contrast(), col_text(), 0.25)
     } else if kind == 4u8 {
-        ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.16)
+        ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.026)
     } else {
-        ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.08)
+        ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.014)
     }
     let txt_col = if kind == 2u8 { col_ink() } else if kind == 3u8 { col_danger() } else if kind == 0u8 { col_muted() } else { col_text() }
     let bw: f32 = if kind == 1u8 || kind == 4u8 { 1.0 } else { 0.0 }
-    let bcol = if kind == 1u8 { col_border_muted() } else if kind == 4u8 { col_border_strong() } else { ui.Color.clear() }
+    let bcol = if kind == 1u8 { col_border() } else if kind == 4u8 { col_border() } else { ui.Color.clear() }
     let st = v.style(ui.Style {
         bg: .Some(base), hover_bg: .Some(hover), radius: 6.0,
         border_w: bw, border: .Some(bcol), hover_border: .Some(col_border_strong()),
@@ -123,13 +123,13 @@ fn chip<M>(mut v: ui.View<M>, key: str, label: str, kind: u8, move msg: M) {
 /// A compact text-only chip for dense rows.
 fn chip_small<M>(mut v: ui.View<M>, key: str, label: str, kind: u8, move msg: M) {
     let base = if kind == 2u8 { col_contrast() }
-        else if kind == 1u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.06) }
-        else if kind == 4u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.12) }
+        else if kind == 1u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.009) }
+        else if kind == 4u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.018) }
         else { ui.Color.clear() }
-    let hover = if kind == 2u8 { ui.Color.over_srgb(col_contrast(), col_text(), 0.25) } else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.08) }
+    let hover = if kind == 2u8 { ui.Color.over_srgb(col_contrast(), col_text(), 0.25) } else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.014) }
     let txt_col = if kind == 2u8 { col_ink() } else if kind == 3u8 { col_danger() } else if kind == 0u8 { col_muted() } else { col_text() }
     let bw: f32 = if kind == 1u8 || kind == 4u8 { 1.0 } else { 0.0 }
-    let bcol = if kind == 1u8 { col_border_muted() } else if kind == 4u8 { col_border_strong() } else { ui.Color.clear() }
+    let bcol = if kind == 1u8 { col_border() } else if kind == 4u8 { col_border() } else { ui.Color.clear() }
     let st = v.style(ui.Style {
         bg: .Some(base), hover_bg: .Some(hover), radius: 5.0,
         border_w: bw, border: .Some(bcol), hover_border: .Some(col_border_strong()),
@@ -149,11 +149,11 @@ fn chip_small<M>(mut v: ui.View<M>, key: str, label: str, kind: u8, move msg: M)
 
 /// A square icon button using an SF Symbol.
 fn icon_chip<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, move msg: M) {
-    let base = if kind == 1u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.06) } else { ui.Color.clear() }
-    let hover = ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.08)
+    let base = if kind == 1u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.009) } else { ui.Color.clear() }
+    let hover = ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.014)
     let ic = if kind == 2u8 { col_ink() } else if kind == 0u8 { col_muted() } else { col_text() }
     let bw: f32 = if kind == 1u8 { 1.0 } else { 0.0 }
-    let bcol = if kind == 1u8 { col_border_muted() } else { ui.Color.clear() }
+    let bcol = if kind == 1u8 { col_border() } else { ui.Color.clear() }
     let st = v.style(ui.Style {
         bg: .Some(base), hover_bg: .Some(hover), radius: 6.0,
         border_w: bw, border: .Some(bcol), hover_border: .Some(col_border_strong()),
@@ -167,12 +167,12 @@ fn icon_chip<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, move msg: M)
 /// OpenCode-style toggle: blue track when on, translucent track and grey knob when off.
 fn switch_ctl<M>(mut v: ui.View<M>, key: str, on: bool, move msg: M) {
     let blue = ui.Color.from_rgb(0x3b5cf6, 1.0)
-    let track_bg = if on { blue } else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.10) }
-    let track_hover = if on { ui.Color.over_srgb(blue, col_text(), 0.12) } else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.16) }
+    let track_bg = if on { blue } else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.020) }
+    let track_hover = if on { ui.Color.over_srgb(blue, col_text(), 0.12) } else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.030) }
     let track_border = if on { ui.Color.from_rgb(0x7698fd, 0.65) } else { col_border_muted() }
     let track_st = v.style(ui.Style {
         bg: .Some(track_bg), hover_bg: .Some(track_hover), radius: 10.0,
-        border_w: 1.0, border: .Some(track_border), pad: ui.Insets.all(2.0),
+        border_w: 0.5, border: .Some(track_border), pad: ui.Insets.all(2.0),
     })
     let knob_bg = if on { col_text() } else { col_muted() }
     let knob_st = v.style(ui.Style { bg: .Some(knob_bg), radius: 8.0 })
@@ -203,7 +203,7 @@ pub fn draw_main(_w: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
                 draw_sidebar(s, mut v)
                 let panel_st = v.style(ui.Style {
                     bg: .Some(col_bg()), radius: 8.0,
-                    border_w: 1.0, border: .Some(col_border_muted()),
+                    border_w: 0.5, border: .Some(col_border()),
                     shadow_blur: 14.0, shadow_dy: 2.0, shadow_alpha: 0.25,
                     clip_children: true,
                 })
@@ -240,7 +240,7 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
             let tab_st = v.style(ui.Style {
                 bg: .Some(tab_bg), hover_bg: .Some(tab_hover), radius: 6.0,
                 pad: ui.Insets { left: 9.0, top: 0.0, right: 4.0, bottom: 0.0 },
-                border_w: if active { 1.0 } else { 0.0 }, border: .Some(col_border_muted()),
+                border_w: if active { 0.5 } else { 0.0 }, border: .Some(col_border()),
                 hover_border: .Some(col_border_muted()),
             })
             let lbl = tab_label(tab)
@@ -273,8 +273,8 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
             v.icon("search_ico", "magnifyingglass", ui.Size.new(11.0, 11.0), icon_spec(col_dim()))
             v.text("search_lbl", "Search", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_muted()) }))
             let kbd_st = v.style(ui.Style {
-                bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.06)), radius: 4.0,
-                border_w: 1.0, border: .Some(col_border_muted()),
+                bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.009)), radius: 4.0,
+                border_w: 0.5, border: .Some(col_border()),
                 pad: ui.Insets.xy(4.0, 0.0),
             })
             v.col("kbd", ui.Box { w: .Hug, h: .Hug, style: kbd_st, align: .Center, justify: .Center }, |mut v| {
@@ -315,7 +315,7 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
         // Join field.
         let input_st = v.style(ui.Style {
             bg: .Some(col_bg()), hover_bg: .Some(col_raised()), radius: 6.0,
-            border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
+            border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
             color: .Some(col_text()),
             font: ui.Font.sized(11.5, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0),
         })
@@ -341,8 +341,6 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
                 let row_hover = if on { ui.Color.over_srgb(col_raised(), col_text(), 0.06) } else { col_hover() }
                 let row_st = v.style(ui.Style {
                     bg: .Some(row_bg), hover_bg: .Some(row_hover), radius: 5.0,
-                    border_w: if on { 1.0 } else { 0.0 }, border: .Some(col_border_muted()),
-                    hover_border: .Some(col_border_muted()),
                     pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 },
                 })
                 v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: row_st }) { mut v =>
@@ -371,7 +369,7 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
         // Compact account card.
         let acct_st = v.style(ui.Style {
             bg: .Some(col_bg()), hover_bg: .Some(col_surface()), radius: 8.0,
-            border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
+            border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
             pad: ui.Insets.all(8.0),
         })
         v.col("account", ui.Box { w: .Fill, h: .Hug, style: acct_st }) { mut v =>
@@ -453,7 +451,7 @@ fn draw_pane_header(s: AppState, mut v: ui.View<Msg>, ti: u64, pi: u64, pane: Pa
         if pane.paused {
             let paused_st = v.style(ui.Style {
                 bg: .Some(ui.Color.over_srgb(col_bg(), col_accent(), 0.14)), radius: 4.0,
-                border_w: 1.0, border: .Some(ui.Color.over_srgb(col_bg(), col_accent(), 0.30)),
+                border_w: 0.5, border: .Some(ui.Color.over_srgb(col_bg(), col_accent(), 0.30)),
                 pad: ui.Insets.xy(5.0, 1.0),
             })
             v.col("paused_pill", ui.Box { w: .Hug, h: .Hug, style: paused_st }, |mut v| {
@@ -532,7 +530,7 @@ fn draw_chat(s: AppState, mut v: ui.View<Msg>, pane: PaneState, active: bool, co
         v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
             let mark_st = v.style(ui.Style {
                 bg: .Some(col_surface()), radius: 8.0,
-                border_w: 1.0, border: .Some(col_border_muted()),
+                border_w: 0.5, border: .Some(col_border()),
             })
             v.col("empty_mark", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
                 v.icon("empty_ico", "number", ui.Size.new(16.0, 16.0), icon_spec(col_accent()))
@@ -743,8 +741,8 @@ fn draw_seg(s: AppState, mut v: ui.View<Msg>, si: u64, seg: Seg, bf: ui.Font, af
     } else if seg.kind == 2u8 {
         let fg = tone_color(seg.tone)
         let bg = ui.Color.over_srgb(col_surface(), fg, 0.16)
-        let bc = ui.Color.over_srgb(col_bg(), fg, 0.32)
-        let b_st = v.style(ui.Style { bg: .Some(bg), radius: 3.0, border_w: 1.0, border: .Some(bc), pad: ui.Insets.xy(4.0, 1.0) })
+        let bc = ui.Color.over_srgb(col_bg(), fg, 0.22)
+        let b_st = v.style(ui.Style { bg: .Some(bg), radius: 3.0, border_w: 0.5, border: .Some(bc), pad: ui.Insets.xy(4.0, 1.0) })
         let t_st = v.style(ui.Style { font: badge_f, color: .Some(fg) })
         v.col_ix(si, ui.Box { w: .Hug, h: .Hug, style: b_st, align: .Center, justify: .Center }, |mut v| {
             v.text("t", seg.text.clone(), t_st)
@@ -790,7 +788,7 @@ fn draw_composer(s: AppState, mut v: ui.View<Msg>) {
     v.row("composer_bar", ui.Box { w: .Fill, h: .Fixed { pt: 50.0 }, gap: 0.0, align: .Center, style: bar_st }) { mut v =>
         let shell_st = v.style(ui.Style {
             bg: .Some(col_surface()), hover_bg: .Some(col_surface()), radius: 8.0,
-            border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
+            border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
             pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 },
         })
         v.row("composer_shell", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 4.0, align: .Center, style: shell_st }) { mut v =>
@@ -827,7 +825,7 @@ fn draw_toast(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                 v.spacer("tl", .Fill, .Fixed { pt: 0.0 })
                 let ts = v.style(ui.Style {
                     overlay: true, blocks_input: false,
-                    bg: .Some(col_surface()), radius: 8.0, border_w: 1.0, border: .Some(col_border_strong()),
+                    bg: .Some(col_surface()), radius: 8.0, border_w: 0.5, border: .Some(col_border_strong()),
                     shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: 0.40,
                     pad: ui.Insets.xy(12.0, 7.0),
                 })
@@ -857,7 +855,7 @@ pub fn account_token_id() -> ui.Id {
 }
 
 fn modal_scrim(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
-    let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.64)), overlay: true, blocks_input: true })
+    let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.80)), overlay: true, blocks_input: true })
     v.stack("modal", ui.Box { w: .Fill, h: .Fill, style: scrim_st }, |mut v| {
         v.col("center", ui.Box { w: .Fill, h: .Fill }, |mut v| {
             v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
@@ -896,7 +894,7 @@ fn modal_card_st(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         overlay: true, blocks_input: true,
         bg: .Some(col_bg()), radius: 12.0,
-        border_w: 1.0, border: .Some(col_border_strong()),
+        border_w: 0.5, border: .Some(col_border_strong()),
         shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.50,
         pad: ui.Insets.all(18.0),
     })
@@ -928,7 +926,7 @@ fn input_style(mut v: ui.View<Msg>, h: f32) -> ui.StyleId {
     let _ = h
     v.style(ui.Style {
         bg: .Some(col_surface()), hover_bg: .Some(col_raised()), radius: 6.0,
-        border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
+        border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
         color: .Some(col_text()),
         font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0),
     })
@@ -939,7 +937,7 @@ fn input_style_card(mut v: ui.View<Msg>, h: f32) -> ui.StyleId {
     let _ = h
     v.style(ui.Style {
         bg: .Some(col_bg()), hover_bg: .Some(col_raised()), radius: 6.0,
-        border_w: 1.0, border: .Some(col_border_muted()), hover_border: .Some(col_border_strong()),
+        border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
         color: .Some(col_text()),
         font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0),
     })
@@ -948,7 +946,7 @@ fn input_style_card(mut v: ui.View<Msg>, h: f32) -> ui.StyleId {
 fn settings_card_st(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(col_surface()), radius: 8.0,
-        border_w: 1.0, border: .Some(col_border_muted()),
+        border_w: 0.5, border: .Some(col_border()),
     })
 }
 
@@ -983,7 +981,7 @@ fn draw_settings_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                     }
                     let seg_st = v.style(ui.Style {
                         bg: .Some(col_bg()), radius: 7.0,
-                        border_w: 1.0, border: .Some(col_border_muted()),
+                        border_w: 0.5, border: .Some(col_border()),
                         pad: ui.Insets.all(2.0),
                     })
                     v.row("seg", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: seg_st }) { mut v =>
@@ -1066,7 +1064,7 @@ fn draw_account_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
             signed.push(s.account_login.clone())
             let signed_st = v.style(ui.Style {
                 bg: .Some(col_surface()), radius: 8.0,
-                border_w: 1.0, border: .Some(col_border_muted()), pad: ui.Insets.all(10.0),
+                border_w: 0.5, border: .Some(col_border()), pad: ui.Insets.all(10.0),
             })
             v.row("signed_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: signed_st }) { mut v =>
                 let dot_st = v.style(ui.Style { bg: .Some(col_success()), radius: 4.0 })
@@ -1081,7 +1079,7 @@ fn draw_account_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
         if s.auth_waiting {
             let dev_st = v.style(ui.Style {
                 bg: .Some(col_surface()), radius: 8.0,
-                border_w: 1.0, border: .Some(col_border_muted()), pad: ui.Insets.all(12.0),
+                border_w: 0.5, border: .Some(col_border()), pad: ui.Insets.all(12.0),
             })
             v.col("device_box", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: dev_st }, |mut v| {
                 v.text("dl", "Go to twitch.tv/activate and enter this code", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_muted()) }))
@@ -1129,7 +1127,7 @@ fn draw_search_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                     let h = s.search_results[i]
                     let row_st = v.style(ui.Style {
                         bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 6.0,
-                        border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(col_border_muted()),
+                        border_w: 0.5, border: .Some(ui.Color.clear()), hover_border: .Some(col_border()),
                         pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0 },
                     })
                     v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: row_st }) { mut v =>
@@ -1163,7 +1161,7 @@ fn draw_picker_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                 if skip { continue }
                 let row_st = v.style(ui.Style {
                     bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 6.0,
-                    border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(col_border_muted()),
+                    border_w: 0.5, border: .Some(ui.Color.clear()), hover_border: .Some(col_border()),
                     pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 },
                 })
                 v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
@@ -1200,7 +1198,7 @@ fn draw_emote_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                             let it = s.picker_items[idx]
                             let cell_st = v.style(ui.Style {
                                 bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 6.0,
-                                border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(col_border_muted()),
+                                border_w: 0.5, border: .Some(ui.Color.clear()), hover_border: .Some(col_border()),
                                 pad: ui.Insets.xy(3.0, 4.0),
                             })
                             v.col_ix(c, ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 62.0 }, gap: 2.0, align: .Center, justify: .Center, style: cell_st }) { mut v =>
