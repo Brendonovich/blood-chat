@@ -776,6 +776,11 @@ fn join_from_input(mut s: AppState, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<Ui
         toast(mut s, "Enter a valid Twitch channel name".clone())
         return
     }
+    if s.modal is Modal.ChannelPicker {
+        s.join_input.set("")
+        pick_channel(mut s, ch, cmd_q)
+        return
+    }
     let already = joined_index(s, ch.clone()) < s.joined.len()
     let _ = add_channel(mut s, ch.clone())
     if !already {
@@ -783,6 +788,7 @@ fn join_from_input(mut s: AppState, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<Ui
     }
     s.join_input.set("")
     open_channel(mut s, ch, 0u64, false)
+    s.modal = Modal.None
     s.pending_save = true
 }
 
@@ -948,7 +954,7 @@ fn run_effects(mut s: AppState, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { 
 // ---------------------------------------------------------------------------
 
 fn shell(_s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window(ui.app.MAIN, "Blood Chat", 1320.0, 860.0)
+    sh.window(ui.app.MAIN, "Blood Chat", 520.0, 860.0)
     sh.every("tick", std.time.millis(50), .Tick)
     sh.on_close(.Quit)
     sh.on_quit(.Quit)

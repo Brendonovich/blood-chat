@@ -1,18 +1,18 @@
 # Blood Chat
 
-A native Twitch chat client written in [Blood](../../anomalyco/blood). **v0.1** is the "delightful core": anonymous multi-channel chat with real emotes, a proper composer, personal highlights, local history, and optional Twitch sign-in for sending. The interface follows Anomaly's OpenCode/Hex design language — a raised #161616 content panel on a deep #080808 shell, white-alpha borders, compact ember brand accents and small radii — with a thin, high-density layout tuned for fast-moving chat.
+A native Twitch chat client written in [Blood](../../anomalyco/blood). **v0.1** is the "delightful core": anonymous multi-channel chat with real emotes, a proper composer, personal highlights, local history, and optional Twitch sign-in for sending. The interface follows Anomaly's OpenCode/Hex design language — a raised #161616 content panel on a deep #080808 shell, hairline borders, compact ember brand accents and small radii — inside a sidebar-free, top-tab layout built for thin vertical windows as well as wide ones. The window opens at a portrait 520×860 and stays usable down to phone-like widths; split panes stack vertically when narrow.
 
 ![Blood Chat screenshot](docs/screenshot.png)
 
 ## What works in v0.1
 
 - **Read chat anonymously** over Twitch IRC (TLS 1.2 via a small SecureTransport shim). No account needed to lurk.
-- **Tabs and two-pane splits**, sidebar channel switcher, per-channel unread / highlight counts, saved window layout, drafts per channel.
+- **Top tabs and two-pane splits** with a minimal icon-only header (search, account, settings), saved window layout, and drafts per channel. The **+** button opens the channel picker where you can join a channel or open an existing one in a new tab/split; on narrow windows split panes stack vertically.
 - **Emotes**: native Twitch emotes (from IRC emote ranges) plus **BetterTTV**, **FrankerFaceZ** and **7TV** channel + global emotes. Animated GIF emotes play (up to 32 frames at 20 Hz); static PNG/WebP decode too. Images load lazily on demand and are cached per URL.
 - **Message rendering**: display names coloured from Twitch tags (or a stable fallback palette), compact badge pills (broadcaster, mod, VIP, sub, prime, bits, …), timestamps, `/me` actions, ban/timeout lines, sub/raid/usernotice system lines, wrapped text with inline emote images.
-- **Composer**: rich single-line field with undo/redo, selection and clipboard; Enter sends; **Tab** completes emote codes and `:emoji` shortcodes; **Up/Down** walks send history; **☺** opens an emote picker (emoji + channel/global emotes) that inserts at the caret; Twitch slash commands (`/me`, `/ban`, …) pass through as message text.
+- **Composer**: rich single-line field with undo/redo, selection and clipboard; Enter sends; **Tab** completes emote codes and `:emoji` shortcodes; **Up/Down** walks send history; the smiley button opens an emote picker (emoji + channel/global emotes) that inserts at the caret; Twitch slash commands (`/me`, `/ban`, …) pass through as message text.
 - **Highlights & notifications**: mention of your login and any configured keywords highlight the row, tint it, and (when Desktop notifications are on) raise a native notification. Ignored logins are hidden.
-- **Pause**: pause a pane to freeze its tail while messages keep arriving (unread badge counts what you missed); resume to snap back to live.
+- **Pause**: pause a pane to freeze its tail while messages keep arriving; resume to snap back to live.
 - **Search**: full-session search across all joined channels (`⌘F` or Search) with clickable results that jump to that channel and pause at the message.
 - **Local logs**: every non-filtered PRIVMSG is appended to `~/.local/share/blood-chat/logs/<channel>.log` with date, time, author and text.
 - **Settings**: timestamps, notifications, twitch/BTTV/FFZ/7TV toggles, chat font size (11–16 pt), highlight keywords, ignore list. Saved automatically to JSON with atomic writes. Export/Import buttons use native save/open panels.
@@ -27,7 +27,7 @@ A native Twitch chat client written in [Blood](../../anomalyco/blood). **v0.1** 
 - Hover-to-pause (pause is a button; search results jump into paused panes).
 - Linux / Windows IRC: `libs/irc_tls/tls_stub.c` returns an error, so the app cannot join Twitch there yet. Providers/auth/image decoding are portable Blood and will work once a native TLS 1.2 shim (or Twitch TLS 1.3 support) exists.
 - Plugins / extension runtime.
-- Channel browser: you add channels by login (the default layout starts with `#xqc + #forsen`).
+- Channel browser: you add channels by login from the **+** picker (the default layout starts with `#xqc + #forsen`).
 
 ## Run it
 
