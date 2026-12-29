@@ -36,8 +36,7 @@ Requirements: **macOS 15+ on Apple Silicon**, Xcode Command Line Tools (Clang), 
 ```sh
 ./scripts/bootstrap.sh          # installs Blood 0.0.26 into .toolchain/
 ./scripts/test.sh               # blood check + 28 tests
-./scripts/build-app.sh          # builds .build/Blood Chat.app
-open ".build/Blood Chat.app"
+./scripts/run.sh                # build .build/Blood Chat.app and launch it
 ```
 
 For a quick non-bundled run: `.toolchain/bin/blood run blood_chat.main` (the bundled app is recommended for focus, notifications and file dialogs).

@@ -7,6 +7,7 @@ Native Twitch chat client written in Blood (pre-alpha language; compiler pinned 
 - Toolchain lives in `.toolchain/` (gitignored). From a fresh clone: `./scripts/bootstrap.sh` installs Blood 0.0.26 into `.toolchain/bin/` with its `std-store` beside it and guides in `.toolchain/share/blood/`.
 - `./scripts/test.sh` runs `blood check` + all tests (28 at v0.1).
 - `./scripts/build-app.sh` builds `.build/Blood Chat.app` (ad-hoc signed, for local use).
+- `./scripts/run.sh` rebuilds and launches the app (replaces a running instance).
 - The app must be launched from the `.app` bundle for native focus, notifications, and file dialogs: `open ".build/Blood Chat.app"`.
 - Source-of-truth API docs: `.toolchain/share/blood/guide/` and `.toolchain/share/blood/skill/` (`blood guide ui`, `blood guide std`).
 
