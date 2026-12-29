@@ -1,0 +1,227 @@
+namespace blood_chat
+
+fn ut_state(signed_in: bool) -> AppState {
+    let layout = LayoutFile.defaults()
+    let acc = AccountFile { login: if signed_in { "ada" } else { "" }, token: if signed_in { "tok" } else { "" }, client_id: "", refresh: "" }
+    init_state(Settings {}, layout, acc)
+}
+
+fn ut_msg(channel: str, author: str, text: str) -> ChatMessage {
+    ChatMessage { seq: 0u64, id: "", channel: channel.clone(), author: author.clone(), display: author.clone(), color: 0u32, badges: [], text: text.clone(), emotes: "", time: "12:00" }
+}
+
+test "update join flow queues join and saves layout" {
+    let s = ut_state(false)
+    let cmd_q = std.sync.Shared.new_mutex(Vec.new<UiCmd>())
+    let send_q = std.sync.Shared.new_mutex(Vec.new<SendCmd>())
+    let img_q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
+    let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+    let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+    s.join_input.set("  #Twitch ")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .JoinInputSubmit, mut cmds, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.joined.len() == 3u64 && s.joined[2u64] == "twitch"
+    assert s.tabs.len() == 2u64 && s.active_tab == 1u64 && active_channel(s) == "twitch"
+    assert s.pending_save
+    let q = cmd_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<UiCmd>()) }
+    assert q.len() == 1u64 && q[0u64] is UiCmd.Join { .. }
+    // Joining the same channel again just opens it; no duplicate Join.
+    s.join_input.set("twitch")
+    let cmds2 = ui.Cmds.new<Msg>()
+    update(mut s, .JoinButton, mut cmds2, cmd_q, send_q, img_q, auth_q, evt_q)
+    let q2 = cmd_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<UiCmd>()) }
+    assert q2.len() == 0u64 && s.joined.len() == 3u64 && s.tabs.len() == 2u64
+    cmd_q.release_mutex(); send_q.release_mutex(); img_q.release_mutex(); auth_q.release_mutex(); evt_q.release_mutex()
+}
+
+test "update composer gates sends on sign in and queues authenticated sends" {
+    let s = ut_state(false)
+    let cmd_q = std.sync.Shared.new_mutex(Vec.new<UiCmd>())
+    let send_q = std.sync.Shared.new_mutex(Vec.new<SendCmd>())
+    let img_q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
+    let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+    let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+    s.composer.set("hello chat")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .ComposerSubmit, mut cmds, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.modal is Modal.Account && s.account_msg.contains("Sign in")
+    assert s.composer.value == "hello chat"
+    assert send_q.with_mutex { mut items => items.len() } == 0u64
+    s.account_login = "ada".clone()
+    s.account_token = "tok".clone()
+    s.modal = Modal.None
+    let cmds2 = ui.Cmds.new<Msg>()
+    update(mut s, .ComposerSubmit, mut cmds2, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.composer.value.len == 0u64
+    let q = send_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<SendCmd>()) }
+    assert q.len() == 1u64 && q[0u64] is SendCmd.Send { .. }
+    // Composer history: typed draft survives a trip through Prev/Next.
+    s.composer.set("next draft")
+    let c1 = ui.Cmds.new<Msg>()
+    update(mut s, .HistoryPrev, mut c1, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.composer.value == "hello chat"
+    let c2 = ui.Cmds.new<Msg>()
+    update(mut s, .HistoryNext, mut c2, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.composer.value == "next draft"
+    cmd_q.release_mutex(); send_q.release_mutex(); img_q.release_mutex(); auth_q.release_mutex(); evt_q.release_mutex()
+}
+
+test "update worker events create messages, highlights and notifications" {
+    let s = ut_state(true)
+    s.settings.highlights = ["forsen"]
+    let cmd_q = std.sync.Shared.new_mutex(Vec.new<UiCmd>())
+    let send_q = std.sync.Shared.new_mutex(Vec.new<SendCmd>())
+    let img_q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
+    let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+    let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+    evt_q.with_mutex { mut items =>
+        items.push(UiEvent.PrivMsg { channel: "forsen".clone(), id: "1".clone(), author: "bob".clone(), display: "Bob".clone(), color: 0xff0000u32, badges: [], text: "hello forsen Kappa".clone(), emotes: "25:13-17".clone(), time: "12:01".clone(), is_action: false, first_msg: false, bits: 0u64 })
+        items.push(UiEvent.PrivMsg { channel: "forsen".clone(), id: "2".clone(), author: "nightbot".clone(), display: "Nightbot".clone(), color: 0u32, badges: [], text: "ignored".clone(), emotes: "".clone(), time: "12:01".clone(), is_action: false, first_msg: false, bits: 0u64 })
+        items.push(UiEvent.Status { text: "Connected".clone(), online: true })
+    }
+    s.settings.ignores = ["nightbot"]
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Tick, mut cmds, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.online && s.status_text == "Connected"
+    let cs = s.channels.remove("forsen".clone()) ?? ChannelState {}
+    assert cs.messages.len() == 1u64 && cs.messages[0u64].highlight
+    assert cs.messages[0u64].seq == 1u64
+    s.channels.insert("forsen".clone(), move cs)
+    assert s.pending_note && s.pending_note_title == "#forsen · Bob" && s.pending_note_body.contains("hello forsen")
+    // The needed images are queued once (native Twitch emote + any resolved provider emotes loaded).
+    let imgs = img_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<ImageCmd>()) }
+    let found_twitch = false
+    for im in imgs { if im is ImageCmd.Fetch { url, .. } && url.contains("static-cdn.jtvnw.net/emoticons/v2/25/") { found_twitch = true } }
+    assert found_twitch
+    cmd_q.release_mutex(); send_q.release_mutex(); img_q.release_mutex(); auth_q.release_mutex(); evt_q.release_mutex()
+}
+
+test "update account sign-in, token and events drive queues and files" {
+    let s = ut_state(false)
+    let cmd_q = std.sync.Shared.new_mutex(Vec.new<UiCmd>())
+    let send_q = std.sync.Shared.new_mutex(Vec.new<SendCmd>())
+    let img_q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
+    let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+    let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .OpenAccount, mut cmds, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.modal is Modal.Account
+    // Sign in requires a client id.
+    let cmds2 = ui.Cmds.new<Msg>()
+    update(mut s, .AccountSignIn, mut cmds2, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.account_msg.contains("client ID") && !s.auth_waiting
+    s.client_id_input.set("cid123")
+    let cmds3 = ui.Cmds.new<Msg>()
+    update(mut s, .AccountSignIn, mut cmds3, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.auth_waiting && s.pending_account_save
+    let aq = auth_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<AuthCmd>()) }
+    assert aq.len() == 1u64 && aq[0u64] is AuthCmd.DeviceStart { .. }
+    // Device code event opens the browser and shows the code.
+    evt_q.with_mutex { mut items => items.push(UiEvent.DeviceCode { user_code: "ABCD-EFGH".clone(), verification_uri: "https://www.twitch.tv/activate".clone() }) }
+    let cmds4 = ui.Cmds.new<Msg>()
+    update(mut s, .Tick, mut cmds4, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.device_code == "ABCD-EFGH" && s.pending_open_url == "https://www.twitch.tv/activate"
+    evt_q.with_mutex { mut items => items.push(UiEvent.AuthOk { login: "ada".clone(), token: "tok".clone(), client_id: "cid123".clone(), refresh: "ref".clone() }) }
+    let cmds5 = ui.Cmds.new<Msg>()
+    update(mut s, .Tick, mut cmds5, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.account_login == "ada" && s.account_token == "tok" && !s.auth_waiting && s.pending_account_save
+    let sq = send_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<SendCmd>()) }
+    assert sq.len() == 1u64 && sq[0u64] is SendCmd.Auth { .. }
+    // Sign out clears the account and tells the writer.
+    let cmds6 = ui.Cmds.new<Msg>()
+    update(mut s, .AccountSignOut, mut cmds6, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.account_login.len == 0u64 && s.account_token.len == 0u64
+    let sq2 = send_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<SendCmd>()) }
+    assert sq2.len() == 1u64 && sq2[0u64] is SendCmd.Auth { .. }
+    cmd_q.release_mutex(); send_q.release_mutex(); img_q.release_mutex(); auth_q.release_mutex(); evt_q.release_mutex()
+}
+
+test "update splits, tabs, picker, completion and search jump" {
+    let s = ut_state(false)
+    let _dropped = s.tabs[0u64].panes.remove(1u64)?
+    s.account_login = "ada".clone()
+    let cmd_q = std.sync.Shared.new_mutex(Vec.new<UiCmd>())
+    let send_q = std.sync.Shared.new_mutex(Vec.new<SendCmd>())
+    let img_q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
+    let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+    let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+    // Split with a new channel joins it and adds a second pane.
+    let _ = add_channel(mut s, "twitch");
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .OpenSplitPicker, mut cmds, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.modal is Modal.ChannelPicker && !s.picker_new_tab
+    let cmds2 = ui.Cmds.new<Msg>()
+    update(mut s, .PickChannel { channel: "twitch".clone() }, mut cmds2, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.tabs[0u64].panes.len() == 2u64 && s.tabs[0u64].active == 1u64 && active_channel(s) == "twitch"
+    assert s.modal is Modal.None && s.pending_save
+    // Split picker only offers channels that are already joined, so no Join command is queued.
+    let cq = cmd_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<UiCmd>()) }
+    assert cq.len() == 0u64
+    // New tab picker creates another tab with forsen.
+    let cmds3 = ui.Cmds.new<Msg>()
+    update(mut s, .OpenNewTabPicker, mut cmds3, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.picker_new_tab
+    let cmds4 = ui.Cmds.new<Msg>()
+    update(mut s, .PickChannel { channel: "forsen".clone() }, mut cmds4, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.tabs.len() == 2u64 && s.active_tab == 1u64 && active_channel(s) == "forsen"
+    // Emote completion and emoji completion.
+    let ce = ChannelEmotes {}
+    ce.stv.insert("PepeLaugh".clone(), EmoteDef { code: "PepeLaugh".clone(), url: "https://x/pepe".clone() })
+    s.emotes_channel.insert("forsen".clone(), move ce)
+    s.composer.set("pepe")
+    complete_composer(mut s)
+    assert s.composer.value == "PepeLaugh " && s.composer.selection.caret == 10u64
+    s.composer.set("hi :fire")
+    complete_composer(mut s)
+    assert s.composer.value == "hi 🔥 "
+    // Emote picker inserts into the composer at the caret.
+    let cmds5 = ui.Cmds.new<Msg>()
+    update(mut s, .OpenEmotes, mut cmds5, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.modal is Modal.Emotes && s.picker_items.len() > 0u64
+    s.composer.set("hello ")
+    let cmds6 = ui.Cmds.new<Msg>()
+    update(mut s, .InsertEmote { text: "🔥 ".clone() }, mut cmds6, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.composer.value == "hello 🔥 " && s.modal is Modal.None
+    // Search jump opens the channel paused at the target sequence.
+    let msgs = 3u64
+    for i in 0..msgs {
+        let m = ut_msg("forsen", "bob", cat2("message ", fmt_usize(i + 1u64)))
+        store_message(mut s, "forsen", move m)
+    }
+    s.composer.set("draft")
+    let cmds7 = ui.Cmds.new<Msg>()
+    update(mut s, .SearchJump { channel: "forsen".clone(), seq: 2u64 }, mut cmds7, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.modal is Modal.None && active_channel(s) == "forsen" && s.active_tab == 1u64
+    assert s.tabs[1u64].panes[0u64].paused && s.tabs[1u64].panes[0u64].paused_seq == 2u64
+    cmd_q.release_mutex(); send_q.release_mutex(); img_q.release_mutex(); auth_q.release_mutex(); evt_q.release_mutex()
+}
+
+test "update settings toggles, highlights and modal lifecycle" {
+    let s = ut_state(false)
+    let cmd_q = std.sync.Shared.new_mutex(Vec.new<UiCmd>())
+    let send_q = std.sync.Shared.new_mutex(Vec.new<SendCmd>())
+    let img_q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
+    let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+    let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .OpenSettings, mut cmds, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.modal is Modal.Settings
+    let cmds2 = ui.Cmds.new<Msg>()
+    update(mut s, .ToggleSetting { which: SET_TIMESTAMPS }, mut cmds2, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert !s.settings.timestamps && s.pending_save
+    let cmds3 = ui.Cmds.new<Msg>()
+    update(mut s, .SelectFont { size: 15u64 }, mut cmds3, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.settings.font_pt == 15u64
+    s.highlight_input.set("forsen, mods, FORSEN")
+    let cmds4 = ui.Cmds.new<Msg>()
+    update(mut s, .ApplyHighlights, mut cmds4, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.settings.highlights.len() == 2u64 && s.settings_msg.contains("Highlights")
+    let cmds5 = ui.Cmds.new<Msg>()
+    update(mut s, .Escape, mut cmds5, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.modal is Modal.None
+    // Search modal opens and focuses its field.
+    let cmds6 = ui.Cmds.new<Msg>()
+    update(mut s, .OpenSearch, mut cmds6, cmd_q, send_q, img_q, auth_q, evt_q)
+    assert s.modal is Modal.Search && ui.Cmds.len(cmds6) > 0u64
+    cmd_q.release_mutex(); send_q.release_mutex(); img_q.release_mutex(); auth_q.release_mutex(); evt_q.release_mutex()
+}

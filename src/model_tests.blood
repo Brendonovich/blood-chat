@@ -1,0 +1,93 @@
+namespace blood_chat
+
+test "model normalizes channel names" {
+    assert normalize_channel("  #Forsen ") == "forsen"
+    assert normalize_channel("xqc") == "xqc"
+    assert normalize_channel("#") == ""
+    assert normalize_channel("bad name") == ""
+    assert normalize_channel("a-b") == ""
+}
+
+test "model parses irc tags and trailing" {
+    let raw = "@badge-info=;badges=moderator/1,subscriber/12;color=#FF7F50;display-name=Ada\\sL;emotes=25:0-4;id=abc;room-id=123;tmi-sent-ts=1700000000000 :ada!ada@ada.tmi.twitch.tv PRIVMSG #forsen :Kappa hello world"
+    let line = parse_irc(raw)
+    assert line.command == "PRIVMSG"
+    assert line.params.len() == 1u64 && line.params[0u64] == "#forsen"
+    assert line.trailing == "Kappa hello world"
+    assert irc_tag(line, "display-name") == .Some("Ada L")
+    assert irc_tag(line, "color") == .Some("#FF7F50")
+    assert irc_tag_or(line, "bad", "x") == "x"
+    assert irc_tag_u64(line, "room-id") == 123u64
+}
+
+test "model parses irc ping and numeric" {
+    let line = parse_irc("PING :tmi.twitch.tv")
+    assert line.command == "PING" && line.trailing == "tmi.twitch.tv" && line.params.len() == 0u64
+    let line2 = parse_irc(":tmi.twitch.tv 001 justinfan123 :Welcome, GLHF!")
+    assert line2.prefix == "tmi.twitch.tv" && line2.command == "001" && line2.params[0u64] == "justinfan123"
+}
+
+test "model reads badges and colours" {
+    let b = parse_badges("moderator/1,subscriber/12,vip/1")
+    assert b.len() == 3u64
+    assert b[0u64].name == "moderator" && b[0u64].version == "1"
+    assert badge_label("moderator") == "MOD" && badge_label("unknown") == ""
+    assert fallback_color("ada") != 0u32
+    assert parse_hex_color("#FF7F50") == 0xff7f50u32
+    assert parse_hex_color("nope") == 0u32
+}
+
+test "model tokenizes twitch emote ranges" {
+    // "é" is one character but two UTF-8 bytes; the emote starts at character 2.
+    let text = "é Kappa!"
+    let tokens = tokenize_message(text, "25:2-6")
+    assert tokens.len() == 3u64
+    assert tokens[0u64].kind == TOK_WORD && tokens[0u64].text == "é"
+    assert tokens[1u64].kind == TOK_TWITCH_EMOTE && tokens[1u64].id == "25" && tokens[1u64].text == "Kappa"
+    assert tokens[2u64].kind == TOK_WORD && tokens[2u64].text == "!"
+    let tokens2 = tokenize_message("hello world", "")
+    assert tokens2.len() == 2u64 && tokens2[1u64].text == "world"
+}
+
+test "model roundtrips settings and layout json" {
+    let s = Settings { highlights: ["forsen"], ignores: ["bot"], font_pt: 14u64 }
+    let enc = std.json.encode(s)
+    let dec = std.json.decode<Settings>(enc)?
+    assert dec.highlights[0u64] == "forsen" && dec.font_pt == 14u64 && dec.provider_stv
+    let l = LayoutFile.defaults()
+    let l2 = std.json.decode<LayoutFile>(std.json.encode(l))?
+    assert l2.channels.len() == 2u64 && l2.tabs[0u64].panes[1u64].channel == "forsen"
+}
+
+test "model parses bttv json" {
+    let g = parse_bttv_global(r#"[{"id":"abc","code":"PepeHands","imageType":"gif","animated":true},{"id":"def","code":"EZ","imageType":"png","animated":false}]"#)
+    assert g.len() == 2u64
+    assert g[0u64].code == "PepeHands" && g[0u64].url == "https://cdn.betterttv.net/emote/abc/2x.gif"
+    assert g[1u64].url == "https://cdn.betterttv.net/emote/def/2x.png"
+    let c = parse_bttv_channel(r#"{"id":"1","channelEmotes":[{"id":"a","code":"one","imageType":"png","animated":false}],"sharedEmotes":[{"id":"b","code":"two","imageType":"gif","animated":true}]}"#)
+    assert c.len() == 2u64 && c[1u64].code == "two" && c[1u64].url.contains("2x.gif")
+}
+
+test "model parses ffz json" {
+    let g = parse_ffz_global(r#"{"default_sets":[3],"sets":{"3":{"emoticons":[{"id":1,"name":"ZrehplaR","width":32,"height":32,"urls":{"1":"https://cdn.frankerfacez.com/emote/1/1","2":"https://cdn.frankerfacez.com/emote/1/2"}}]},"9":{"emoticons":[{"id":2,"name":"Other","urls":{"1":"https://x/1"}}]}}}"#)
+    assert g.len() == 1u64 && g[0u64].code == "ZrehplaR" && g[0u64].url.ends_with("/2")
+    let c = parse_ffz_channel(r#"{"sets":{"85287":{"emoticons":[{"id":290052,"name":"forsenWall","width":25,"height":32,"urls":{"1":"https://cdn.frankerfacez.com/emote/290052/1","2":"https://cdn.frankerfacez.com/emote/290052/2"}}]}}}"#)
+    assert c.len() == 1u64 && c[0u64].code == "forsenWall" && c[0u64].url.contains("/2")
+}
+
+test "model parses 7tv json" {
+    let body = r#"{"emote_set":{"emotes":[{"id":"a","name":"peepoClap","data":{"animated":true,"host":{"url":"//cdn.7tv.app/emote/a","files":[{"name":"2x.webp","format":"WEBP","width":64,"frame_count":2},{"name":"2x.avif","format":"AVIF","width":64,"frame_count":2},{"name":"2x.gif","format":"GIF","width":64,"frame_count":2}]}}},{"id":"b","name":"D","data":{"animated":false,"host":{"url":"//cdn.7tv.app/emote/b","files":[{"name":"2x.webp","format":"WEBP","width":64,"frame_count":1},{"name":"2x.png","format":"PNG","width":64,"frame_count":1}]}}}]}}"#
+    let c = parse_stv_channel(body)
+    assert c.len() == 2u64
+    assert c[0u64].code == "peepoClap" && c[0u64].url == "https://cdn.7tv.app/emote/a/2x.gif"
+    assert c[1u64].code == "D" && c[1u64].url == "https://cdn.7tv.app/emote/b/2x.png"
+    let g = parse_stv_global(r#"{"emotes":[{"name":"SteerR","data":{"host":{"url":"//cdn.7tv.app/emote/s","files":[{"name":"1x.png","format":"PNG","width":32,"frame_count":1}]}}}]}"#)
+    assert g.len() == 1u64 && g[0u64].url == "https://cdn.7tv.app/emote/s/1x.png"
+    let empty = parse_stv_channel(r#"{"status":404,"error":"not found"}"#)
+    assert empty.len() == 0u64
+}
+test "model unescapes utf8 irc tag values" {
+    let line = parse_irc(r"@display-name=Café\sBot;msg-id=resub :x!x@x PRIVMSG #forsen :hi")
+    assert irc_tag(line, "display-name") == .Some("Café Bot")
+    assert irc_tag(line, "msg-id") == .Some("resub")
+}

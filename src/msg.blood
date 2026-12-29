@@ -1,0 +1,59 @@
+namespace blood_chat
+
+pub const FIELD_HIGHLIGHT: u8 = 0u8
+pub const FIELD_IGNORE: u8 = 1u8
+pub const FIELD_TOKEN: u8 = 2u8
+pub const FIELD_CLIENT: u8 = 3u8
+pub const FIELD_SEARCH: u8 = 4u8
+pub const FIELD_JOIN: u8 = 5u8
+
+pub const SET_TIMESTAMPS: u8 = 0u8
+pub const SET_NOTIFICATIONS: u8 = 1u8
+pub const SET_TWITCH: u8 = 2u8
+pub const SET_BTTV: u8 = 3u8
+pub const SET_FFZ: u8 = 4u8
+pub const SET_STV: u8 = 5u8
+
+pub enum Msg {
+    Tick,
+    Quit,
+    OpenSettings,
+    OpenAccount,
+    OpenSearch,
+    OpenSplitPicker,
+    OpenNewTabPicker,
+    OpenEmotes,
+    CloseModal,
+    Escape,
+    SelectTab { ix: u64 },
+    SelectPane { tab: u64, pane: u64 },
+    PauseActive,
+    TogglePanePause { tab: u64, pane: u64 },
+    ClosePane { tab: u64, pane: u64 },
+    CloseTab { ix: u64 },
+    OpenChannel { channel: str },
+    LeaveChannel { channel: str },
+    FieldChanged { which: u8, change: ui.FieldChange },
+    JoinInputSubmit,
+    JoinButton,
+    PickChannel { channel: str },
+    ComposerChanged { change: ui.FieldChange },
+    ComposerSubmit,
+    ComposerComplete,
+    ComposerFocus,
+    HistoryPrev,
+    HistoryNext,
+    InsertEmote { text: str },
+    SelectFont { size: u64 },
+    ToggleSetting { which: u8 },
+    ApplyHighlights,
+    ApplyIgnores,
+    AccountSignIn,
+    AccountUseToken,
+    AccountSignOut,
+    OpenAuthUrl,
+    ExportSettings,
+    ImportSettings,
+    SearchJump { channel: str, seq: u64 },
+    DismissToast,
+}

@@ -1,0 +1,4 @@
+.toolchain/
+.blood/
+.build/
+.DS_Store

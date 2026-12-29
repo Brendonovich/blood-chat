@@ -1,0 +1,779 @@
+namespace blood_chat
+
+// ---------------------------------------------------------------------------
+// Queues and events between the UI thread and background workers
+// ---------------------------------------------------------------------------
+
+pub enum UiCmd {
+    Join { channel: str }
+    Leave { channel: str }
+    Send { channel: str, text: str }
+    Quit
+}
+
+pub enum SendCmd {
+    Auth { token: str, login: str }
+    Send { channel: str, text: str }
+    Quit
+}
+
+pub enum MetaCmd {
+    Globals
+    Channel { channel: str, room_id: str }
+    Quit
+}
+
+pub enum ImageCmd {
+    Fetch { key: str, url: str }
+    Quit
+}
+
+pub enum AuthCmd {
+    Token { token: str, client_id: str }
+    DeviceStart { client_id: str }
+    Quit
+}
+
+pub struct FrameData {
+    pixels: Vec<u8>
+    delay_ms: u32
+}
+
+pub enum UiEvent {
+    Status { text: str, online: bool }
+    Joined { channel: str }
+    RoomId { channel: str, room_id: str }
+    PrivMsg {
+        channel: str, id: str, author: str, display: str, color: u32,
+        badges: Vec<Badge>, text: str, emotes: str, time: str,
+        is_action: bool, first_msg: bool, bits: u64,
+    }
+    ClearChat { channel: str, target: str, seconds: u64, permanent: bool, time: str }
+    SystemLine { channel: str, text: str, time: str, accent: bool }
+    EmoteSet { channel: str, provider: u8, scope: u8, emotes: Vec<EmoteDef> }
+    Image { key: str, w: u32, h: u32, frames: Vec<FrameData> }
+    ImageFailed { key: str }
+    AuthOk { login: str, token: str, client_id: str, refresh: str }
+    AuthFail { message: str }
+    DeviceCode { user_code: str, verification_uri: str }
+}
+
+pub const PROV_BTTV: u8 = 0u8
+pub const PROV_FFZ: u8 = 1u8
+pub const PROV_STV: u8 = 2u8
+pub const SCOPE_GLOBAL: u8 = 0u8
+pub const SCOPE_CHANNEL: u8 = 1u8
+
+fn push_event(q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, move ev: UiEvent) {
+    q.with_mutex { mut items => items.push(move ev) }
+}
+
+fn is_quit(quit: std.sync.Shared<std.sync.Atomic<bool>>) -> bool {
+    quit.with { q => q.load(.Relaxed) }
+}
+
+fn sleep_ms(ms: i64) needs { std.sys.Clock } {
+    std.time.sleep(std.time.millis(ms))
+}
+
+fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+fn cat2(a: str, b: str) -> str {
+    let s = a.clone()
+    s.push(b)
+    s
+}
+
+fn joined_contains(joined: Vec<str>, channel: str) -> bool {
+    for c in joined { if c == channel { return true } }
+    false
+}
+
+fn joined_remove(mut joined: Vec<str>, channel: str) {
+    let i: u64 = 0u64
+    while i < joined.len() {
+        if joined[i] == channel {
+            let removed = try { joined.remove(i)? } catch { std.NotFound { .. } => "" }
+            let _ = removed
+            return
+        }
+        i += 1u64
+    }
+}
+
+fn drain_ui_cmds(q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>) -> Vec<UiCmd> {
+    q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<UiCmd>()) }
+}
+
+fn drain_meta_cmds(q: std.sync.Shared<std.sync.Mutex<Vec<MetaCmd>>>) -> Vec<MetaCmd> {
+    q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<MetaCmd>()) }
+}
+
+fn drain_auth_cmds(q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>) -> Vec<AuthCmd> {
+    q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<AuthCmd>()) }
+}
+
+fn pop_image_batch(q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>) -> Vec<ImageCmd> {
+    q.with_mutex { mut items =>
+        let out: Vec<ImageCmd> = []
+        let n = 0u64
+        while items.len() > 0u64 && n < 4u64 {
+            let cmd = items.pop() ?? break
+            out.push(cmd)
+            n += 1u64
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Filesystem helpers shared by UI and workers
+// ---------------------------------------------------------------------------
+
+fn env_home() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? "."
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    let s: str = env_home()
+    s.push("/.config/blood-chat")
+    s
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    let s: str = env_home()
+    s.push("/.local/share/blood-chat")
+    s
+}
+
+fn ensure_dir(path: str) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) {
+        std.sys.Fs.make_dir_all(path) ?? ()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local time labels and message logging
+// ---------------------------------------------------------------------------
+
+/// Local "HH:MM" for an epoch-millisecond timestamp.
+fn time_label(ts_ms: i64) -> str needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: ts_ms * 1_000_000i64 }
+    let dt = try { std.time.local(ts)? } catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    let out = two_digits(dt.time.hour)
+    out.push(":")
+    out.push(two_digits(dt.time.minute))
+    out
+}
+
+fn now_ts_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000i64
+}
+
+fn append_log(log_dir: str, channel: str, author: str, text: str, ts_ms: i64) needs { std.sys.Fs, std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: ts_ms * 1_000_000i64 }
+    let dt = try { std.time.local(ts)? } catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    let line: str = "["
+    line.push_u64(dt.date.year.to_u64())
+    line.push("-")
+    line.push(two_digits(dt.date.month))
+    line.push("-")
+    line.push(two_digits(dt.date.day))
+    line.push(" ")
+    line.push(two_digits(dt.time.hour))
+    line.push(":")
+    line.push(two_digits(dt.time.minute))
+    line.push(":")
+    line.push(two_digits(dt.time.second))
+    line.push("] #")
+    line.push(channel)
+    line.push(" ")
+    line.push(author)
+    line.push(": ")
+    line.push(text)
+    line.push("\n")
+    let path: str = log_dir.clone()
+    path.push("/")
+    path.push(channel)
+    path.push(".log")
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Append)? } catch { std.sys.IoError { .. } => return }
+    defer std.sys.Fs.close_quiet(move fd)
+    let lb: Vec<u8> = std.bytes.of_str(line)
+    let _ = try { std.sys.Fs.write_all(fd, lb.view_of())? } catch { std.sys.IoError { .. } => () }
+}
+
+// ---------------------------------------------------------------------------
+// Twitch IRC reader
+// ---------------------------------------------------------------------------
+
+fn take_line(move buf: std.bytes.Bytes) -> (Option<str>, std.bytes.Bytes) {
+    let bytes = buf.view_of()
+    let nl: u64 = bytes.len
+    let i: u64 = 0u64
+    while i < bytes.len {
+        if bytes[i] == 10u8 { nl = i; break }
+        i += 1u64
+    }
+    let rest = std.bytes.Bytes.with_capacity(bytes.len - nl)
+    if nl >= bytes.len {
+        rest.push_bytes(bytes[0..bytes.len])
+        return (.None, rest)
+    }
+    let end = if nl > 0u64 && bytes[nl - 1u64] == 13u8 { nl - 1u64 } else { nl }
+    let line = std.text.from_utf8_slice(bytes[0..end]) ?? ""
+    if nl + 1u64 < bytes.len { rest.push_bytes(bytes[nl + 1u64..bytes.len]) }
+    (.Some(line), rest)
+}
+fn handle_irc_line(line: str, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, meta_q: std.sync.Shared<std.sync.Mutex<Vec<MetaCmd>>>, log_dir: str, joined: Vec<str>) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let l = parse_irc(line)
+    let cmd = l.command.clone()
+    if cmd == "PING" {
+        let pong: str = "PONG :"
+        pong.push(l.trailing)
+        return pong
+    }
+    if cmd == "PRIVMSG" {
+        if l.params.len() == 0u64 { return "" }
+        let channel = normalize_channel(l.params[0u64])
+        if channel.len() == 0u64 { return "" }
+        let bang = l.prefix.find("!") ?? l.prefix.len
+        let author: str = l.prefix[0u64..bang].clone()
+        let display = irc_tag(l, "display-name") ?? author.clone()
+        let color = parse_hex_color(irc_tag(l, "color") ?? "")
+        let badge_tag = irc_tag(l, "badges") ?? ""
+        let badges = parse_badges(badge_tag)
+        let raw_text = l.trailing.clone()
+        let is_action = raw_text.len() > 8u64 && raw_text.byte(0u64) == 1u8 && raw_text.starts_with("\u{0001}ACTION ")
+        let text: str = if is_action {
+            let end = if raw_text.len() > 1u64 && raw_text.byte(raw_text.len() - 1u64) == 1u8 { raw_text.len() - 1u64 } else { raw_text.len() }
+            raw_text[8u64..end].clone()
+        } else {
+            raw_text.clone()
+        }
+        let ts_tag = irc_tag_u64(l, "tmi-sent-ts").to_i64()
+        let ts = if ts_tag > 0i64 { ts_tag } else { now_ts_ms() }
+        let time = time_label(ts)
+        let emotes = irc_tag(l, "emotes") ?? ""
+        let first_msg = (irc_tag(l, "first-msg") ?? "0") == "1"
+        let bits = irc_tag_u64(l, "bits")
+        let id = irc_tag(l, "id") ?? ""
+        append_log(log_dir, channel.clone(), author.clone(), text.clone(), ts)
+        push_event(evt_q, .PrivMsg {
+            channel, id, author, display, color, badges, text, emotes, time,
+            is_action, first_msg, bits,
+        })
+        return ""
+    }
+    if cmd == "ROOMSTATE" {
+        if l.params.len() == 0u64 { return "" }
+        let channel = normalize_channel(l.params[0u64])
+        let room_id = irc_tag(l, "room-id") ?? ""
+        if channel.len() > 0u64 && room_id.len() > 0u64 {
+            meta_q.with_mutex { mut items => items.push(MetaCmd.Channel { channel: channel.clone(), room_id: room_id.clone() }) }
+            push_event(evt_q, .RoomId { channel, room_id })
+        }
+        return ""
+    }
+    if cmd == "JOIN" {
+        if l.params.len() == 0u64 { return "" }
+        let channel = normalize_channel(l.params[0u64])
+        if channel.len() > 0u64 && joined_contains(joined, channel) {
+            push_event(evt_q, .Joined { channel })
+        }
+        return ""
+    }
+    if cmd == "CLEARCHAT" {
+        if l.params.len() == 0u64 || l.trailing.len() == 0u64 { return "" }
+        let channel = normalize_channel(l.params[0u64])
+        if channel.len() == 0u64 { return "" }
+        let target = l.trailing.clone()
+        let duration = irc_tag_u64(l, "ban-duration")
+        let permanent = duration == 0u64
+        let time = time_label(now_ts_ms())
+        push_event(evt_q, .ClearChat { channel, target, seconds: duration, permanent, time })
+        return ""
+    }
+    if cmd == "USERNOTICE" {
+        if l.params.len() == 0u64 { return "" }
+        let channel = normalize_channel(l.params[0u64])
+        if channel.len() == 0u64 { return "" }
+        let sys = irc_tag(l, "system-msg") ?? ""
+        let msg = if l.trailing.len() > 0u64 && l.trailing != sys {
+            let s: str = sys.clone()
+            if s.len > 0u64 { s.push(" — ") }
+            s.push(l.trailing)
+            s
+        } else {
+            sys.clone()
+        }
+        if msg.len > 0u64 {
+            let time = time_label(now_ts_ms())
+            push_event(evt_q, .SystemLine { channel, text: msg, time, accent: true })
+        }
+        return ""
+    }
+    if cmd == "NOTICE" {
+        if l.trailing.len() == 0u64 { return "" }
+        if l.trailing.contains("Login authentication failed") {
+            push_event(evt_q, .AuthFail { message: "Twitch rejected the login token".clone() })
+        }
+        let channel = if l.params.len() > 0u64 { normalize_channel(l.params[0u64]) } else { "" }
+        if channel.len() > 0u64 {
+            let time = time_label(now_ts_ms())
+            push_event(evt_q, .SystemLine { channel, text: l.trailing.clone(), time, accent: false })
+        }
+        return ""
+    }
+    ""
+}
+fn irc_host_bytes() -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_bytes(std.bytes.of_str("irc.chat.twitch.tv").view_of())
+    b
+}
+
+fn irc_write(h: i64, line: str) -> bool needs { IrcTls } {
+    let s: str = line.clone()
+    s.push("\r\n")
+    let b: Vec<u8> = std.bytes.of_str(s)
+    let want = b.len().to_i64()
+    let wrote = IrcTls.write(h, b.view_of())
+    wrote == want
+}
+
+/// Runs one connected IRC session. The caller owns and closes the TLS handle.
+fn irc_run(h: i64, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, meta_q: std.sync.Shared<std.sync.Mutex<Vec<MetaCmd>>>, quit: std.sync.Shared<std.sync.Atomic<bool>>, log_dir: str, mut joined: Vec<str>) needs { IrcTls, std.sys.Clock, std.sys.Fs } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32768)
+    loop {
+        if is_quit(quit) { break }
+        let cmds = drain_ui_cmds(cmd_q)
+        for c in move cmds {
+            match c {
+                .Join { channel } => {
+                    if !joined_contains(joined, channel) {
+                        joined.push(channel.clone())
+                        if !irc_write(h, cat2("JOIN #", channel)) { return }
+                    }
+                },
+                .Leave { channel } => {
+                    joined_remove(mut joined, channel.clone())
+                    if !irc_write(h, cat2("PART #", channel)) { return }
+                },
+                .Send { .. } => (),
+                .Quit => quit.with { q => q.store(true, .Relaxed) },
+            }
+        }
+        if is_quit(quit) { break }
+        let chunk: [u8; 8192] = [0u8; 8192]
+        let n = IrcTls.read(h, mut chunk)
+        if n == 0i64 || (n < 0i64 && n != -2i64) { break }
+        if n > 0i64 {
+            buf.push_bytes(chunk[0..n.to_u64()])
+            loop {
+                let (line_opt, rest) = take_line(move buf)
+                buf = rest
+                match line_opt {
+                    .None => break,
+                    .Some(line) => {
+                        if line.len == 0u64 { continue }
+                        let pong = handle_irc_line(line.clone(), evt_q, meta_q, log_dir, joined)
+                        if pong.len > 0u64 {
+                            if !irc_write(h, pong) { return }
+                        }
+                        if line.starts_with("RECONNECT") || line.contains(" RECONNECT") { return }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn irc_worker(cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, meta_q: std.sync.Shared<std.sync.Mutex<Vec<MetaCmd>>>, quit: std.sync.Shared<std.sync.Atomic<bool>>, log_dir: str) needs { IrcTls, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    ensure_dir(log_dir.clone())
+    let joined: Vec<str> = []
+    let offline = false
+    let host = irc_host_bytes()
+    loop {
+        if is_quit(quit) { break }
+        let h = IrcTls.open(host.view_of(), 6697u16, 10000u32)
+        if h <= 0i64 {
+            let cmds = drain_ui_cmds(cmd_q)
+            for c in move cmds {
+                match c {
+                    .Join { channel } => { if !joined_contains(joined, channel) { joined.push(channel) } },
+                    .Leave { channel } => joined_remove(mut joined, channel),
+                    .Quit => quit.with { q => q.store(true, .Relaxed) },
+                    .Send { .. } => (),
+                }
+            }
+            if !offline {
+                push_event(evt_q, .Status { text: "Offline — retrying Twitch…", online: false })
+                offline = true
+            }
+            sleep_ms(2500i64)
+            continue
+        }
+        offline = false
+        let ok = irc_write(h, "CAP REQ :twitch.tv/tags twitch.tv/commands")
+        let rnd = std.sys.Random.bytes(4u64) ?? []
+        let nick: str = "justinfan"
+        nick.push_u64((now_ns() / 1_000_000u64) % 100000u64)
+        nick.push_u64(rnd.len() + 424242u64)
+        let nick_line: str = "NICK "
+        nick_line.push(nick)
+        if ok { ok = irc_write(h, nick_line) }
+        // Loop through joined channels (if any were known from a previous session).
+        if ok {
+            for channel in joined {
+                if !irc_write(h, cat2("JOIN #", channel)) { ok = false; break }
+            }
+        }
+        if !ok {
+            IrcTls.close(h)
+            sleep_ms(1500i64)
+            continue
+        }
+        push_event(evt_q, .Status { text: "Connected to Twitch", online: true })
+        irc_run(h, cmd_q, evt_q, meta_q, quit, log_dir.clone(), mut joined)
+        IrcTls.close(h)
+        if !is_quit(quit) {
+            push_event(evt_q, .Status { text: "Reconnecting to Twitch…", online: false })
+            sleep_ms(1500i64)
+        }
+    }
+}
+
+/// Sends chat messages. Each send opens a short authenticated IRC session, which keeps
+/// v0.1 simple and within Twitch's rate limits; token validation happens in auth_worker.
+pub fn writer_worker(send_q: std.sync.Shared<std.sync.Mutex<Vec<SendCmd>>>, _evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) needs { IrcTls, std.sys.Clock } {
+    let token: str = ""
+    let login: str = ""
+    let pending: Vec<(str, str)> = []
+    let last_send_ns: u64 = 0u64
+    let host = irc_host_bytes()
+    loop {
+        if is_quit(quit) { break }
+        let cmds = send_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<SendCmd>()) }
+        for c in move cmds {
+            match c {
+                .Auth { token: new_token, login: new_login } => {
+                    token = new_token
+                    login = new_login
+                },
+                .Send { channel, text } => pending.push((channel, text)),
+                .Quit => quit.with { q => q.store(true, .Relaxed) },
+            }
+        }
+        if pending.len() > 0u64 && token.len() > 0u64 && login.len() > 0u64 && now_ns() - last_send_ns >= 1100000000u64 {
+            let channel = pending[0u64].0.clone()
+            let text = pending[0u64].1.clone()
+            let h = IrcTls.open(host.view_of(), 6697u16, 10000u32)
+            if h > 0i64 {
+                let mut_ok = irc_write(h, "CAP REQ :twitch.tv/tags twitch.tv/commands")
+                if mut_ok { mut_ok = irc_write(h, cat2("PASS oauth:", token)) }
+                if mut_ok { mut_ok = irc_write(h, cat2("NICK ", login)) }
+                if mut_ok {
+                    sleep_ms(110i64)
+                    mut_ok = irc_write(h, cat2("JOIN #", channel.clone()))
+                }
+                if mut_ok {
+                    sleep_ms(90i64)
+                    let msg: str = cat2("PRIVMSG #", channel)
+                    let msg2: str = cat2(msg, " :")
+                    let msg3: str = cat2(msg2, text)
+                    mut_ok = irc_write(h, msg3)
+                    sleep_ms(180i64)
+                }
+                IrcTls.close(h)
+                if mut_ok {
+                    let popped: (str, str) = try { pending.remove(0u64)? } catch { std.NotFound { .. } => ("", "") }
+                    let _ = popped
+                    last_send_ns = now_ns()
+                } else {
+                    sleep_ms(600i64)
+                }
+            } else {
+                sleep_ms(800i64)
+            }
+        }
+        sleep_ms(40i64)
+    }
+}
+// ---------------------------------------------------------------------------
+// HTTP helpers and emote metadata worker
+// ---------------------------------------------------------------------------
+
+fn http_get_text(url: str) -> Option<str> needs { http.Client } {
+    let req = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 15000u64 })
+    let resp = try { http.Client.execute(req)? } catch { _ => return .None }
+    if resp.status < 200u16 || resp.status >= 300u16 { return .None }
+    let text = try { resp.text()? } catch { _ => return .None }
+    .Some(text)
+}
+
+fn emit_emote_set(evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, channel: str, provider: u8, scope: u8, emotes: Vec<EmoteDef>) {
+    if emotes.len() == 0u64 { return }
+    let ch = channel.clone()
+    let em = emotes.clone()
+    push_event(evt_q, .EmoteSet { channel: ch, provider, scope, emotes: em })
+}
+
+pub fn meta_worker(meta_q: std.sync.Shared<std.sync.Mutex<Vec<MetaCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) needs { http.Client, std.sys.Clock } {
+    let globals_done = false
+    loop {
+        if is_quit(quit) { break }
+        let cmds = drain_meta_cmds(meta_q)
+        let mut_globals = globals_done
+        // Pop from the back so channel requests (pushed last) are handled first.
+        let i: u64 = cmds.len()
+        while i > 0u64 {
+            let cmd = cmds[i - 1u64]
+            i -= 1u64
+            match cmd {
+                .Globals => {
+                    if !globals_done {
+                        globals_done = true
+                        globals_done = true
+                    }
+                    let bttv = http_get_text("https://api.betterttv.net/3/cached/emotes/global")
+                    if bttv is .Some(body) { emit_emote_set(evt_q, "", PROV_BTTV, SCOPE_GLOBAL, parse_bttv_global(body)) }
+                    let ffz = http_get_text("https://api.frankerfacez.com/v1/set/global")
+                    if ffz is .Some(body) { emit_emote_set(evt_q, "", PROV_FFZ, SCOPE_GLOBAL, parse_ffz_global(body)) }
+                    let stv = http_get_text("https://7tv.io/v3/emote-sets/global")
+                    if stv is .Some(body) { emit_emote_set(evt_q, "", PROV_STV, SCOPE_GLOBAL, parse_stv_global(body)) }
+                },
+                .Channel { channel, room_id } => {
+                    let bttv_url: str = "https://api.betterttv.net/3/cached/users/twitch/"
+                    bttv_url.push(room_id.clone())
+                    let ffz_url: str = "https://api.frankerfacez.com/v1/room/id/"
+                    ffz_url.push(room_id.clone())
+                    let stv_url: str = "https://7tv.io/v3/users/twitch/"
+                    stv_url.push(room_id.clone())
+                    let bttv = http_get_text(bttv_url)
+                    if bttv is .Some(body) { emit_emote_set(evt_q, channel.clone(), PROV_BTTV, SCOPE_CHANNEL, parse_bttv_channel(body)) }
+                    let ffz = http_get_text(ffz_url)
+                    if ffz is .Some(body) { emit_emote_set(evt_q, channel.clone(), PROV_FFZ, SCOPE_CHANNEL, parse_ffz_channel(body)) }
+                    let stv = http_get_text(stv_url)
+                    if stv is .Some(body) { emit_emote_set(evt_q, channel.clone(), PROV_STV, SCOPE_CHANNEL, parse_stv_channel(body)) }
+                },
+                .Quit => quit.with { q => q.store(true, .Relaxed) },
+            }
+        }
+        let _ = mut_globals
+        sleep_ms(35i64)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Image fetch + decode workers
+// ---------------------------------------------------------------------------
+
+fn delay_clamped(ms: u32) -> u32 {
+    if ms < 20u32 { 80u32 } else if ms > 300u32 { 300u32 } else { ms }
+}
+
+fn decode_frames(bytes: Vec<u8>) -> Option<(u32, u32, Vec<FrameData>)> {
+    let b = bytes.view_of()
+    let is_gif = b.len >= 6u64 && b[0u64] == 'G' && b[1u64] == 'I' && b[2u64] == 'F'
+    if is_gif {
+        let reader0 = try { image.gif_open(b, image.Caps.default())? } catch { _ => return .None }
+        let frames: Vec<FrameData> = []
+        let w: u32 = 0u32
+        let h: u32 = 0u32
+        let mut_first = true
+        loop {
+            let next = try { image.gif_next(b, mut reader0)? } catch { _ => break }
+            let f = next ?? break
+            let im = reader0.frame()
+            if mut_first { w = im.w; h = im.h; mut_first = false }
+            frames.push(FrameData { pixels: im.pixels.clone(), delay_ms: delay_clamped(f.delay_ms) })
+            if frames.len() >= 32u64 { break }
+        }
+        if frames.len() > 0u64 { return .Some((w, h, frames)) }
+    }
+    let out: Vec<u8> = []
+    let hdr = try { image.decode_into(bytes.view_of(), image.Caps.default(), mut out)? } catch { _ => return .None }
+    let frames: Vec<FrameData> = []
+    frames.push(FrameData { pixels: out, delay_ms: 0u32 })
+    .Some((hdr.w, hdr.h, frames))
+}
+
+pub fn image_worker(img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) needs { http.Client, std.sys.Clock } {
+    loop {
+        if is_quit(quit) { break }
+        let batch = pop_image_batch(img_q)
+        if batch.len() == 0u64 {
+            sleep_ms(25i64)
+            continue
+        }
+        for cmd in batch {
+            match cmd {
+                .Quit => quit.with { q => q.store(true, .Relaxed) },
+                .Fetch { key, url } => {
+                    let key = key.clone()
+                    let url = url.clone()
+                    let req = http.ClientRequest.get(url)
+                        .with_timeout(http.ClientTimeout { total_ms: 15000u64 })
+                        .with_max_response_bytes(2_000_000u64)
+                    let resp = try { http.Client.execute(req)? } catch { _ => { push_event(evt_q, .ImageFailed { key: key.clone() }); continue } }
+                    if resp.status < 200u16 || resp.status >= 300u16 {
+                        push_event(evt_q, .ImageFailed { key: key.clone() })
+                        continue
+                    }
+                    let body = resp.body
+                    let dec = decode_frames(body)
+                    if dec is .Some(pair) {
+                        let (w, h, frames) = pair
+                        push_event(evt_q, .Image { key, w, h, frames })
+                    } else {
+                        push_event(evt_q, .ImageFailed { key: key.clone() })
+                    }
+                },
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Auth worker (token validation + Twitch device-code sign-in)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+struct ValidateResp {
+    login: str = "",
+    user_id: str = "",
+    client_id: str = "",
+    expires_in: u64 = 0u64,
+}
+
+@derive(std.Json)
+struct DeviceResp {
+    device_code: str = "",
+    expires_in: u64 = 0u64,
+    interval: u64 = 5u64,
+    user_code: str = "",
+    verification_uri: str = "",
+    message: str = "",
+}
+
+@derive(std.Json)
+struct TokenResp {
+    access_token: str = "",
+    refresh_token: str = "",
+    expires_in: u64 = 0u64,
+    token_type: str = "",
+    message: str = "",
+}
+
+fn http_post_form(url: str, fields: Vec<(str, str)>) -> Option<http.ClientResponse> needs { http.Client } {
+    let boundary: str = "----bloodchatBoundary7MA4YWxkTrZu0gW"
+    let body: str = ""
+    for f in fields {
+        body.push("--")
+        body.push(boundary.clone())
+        body.push("\r\nContent-Disposition: form-data; name=\"")
+        body.push(f.0.clone())
+        body.push("\"\r\n\r\n")
+        body.push(f.1.clone())
+        body.push("\r\n")
+    }
+    body.push("--")
+    body.push(boundary.clone())
+    body.push("--\r\n")
+    let bytes: Vec<u8> = std.bytes.of_str(body)
+    let ctype: str = "multipart/form-data; boundary="
+    ctype.push(boundary)
+    let req = try {
+        http.ClientRequest.post(url).with_bytes_body(move bytes).with_header("Content-Type", ctype)?
+    } catch { _ => return .None }
+    let r = try { http.Client.execute(req.with_timeout(http.ClientTimeout { total_ms: 15000u64 }))? } catch { _ => return .None }
+    .Some(r)
+}
+fn validate_token(token: str) -> Option<ValidateResp> needs { http.Client } {
+    let req = try {
+        http.ClientRequest.get("https://id.twitch.tv/oauth2/validate").with_header("Authorization", cat2("OAuth ", token))?
+    } catch { _ => return .None }
+    let resp = try { http.Client.execute(req.with_timeout(http.ClientTimeout { total_ms: 15000u64 }))? } catch { _ => return .None }
+    if resp.status != 200u16 { return .None }
+    let v = try { resp.json<ValidateResp>()? } catch { _ => return .None }
+    if v.login.len == 0u64 { return .None }
+    .Some(v)
+}
+
+pub fn auth_worker(auth_q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) needs { http.Client, std.sys.Clock } {
+    loop {
+        if is_quit(quit) { break }
+        let cmds = drain_auth_cmds(auth_q)
+        if cmds.len() == 0u64 {
+            sleep_ms(40i64)
+            continue
+        }
+        for cmd in move cmds {
+            match cmd {
+                .Quit => quit.with { q => q.store(true, .Relaxed) },
+                .Token { token, client_id } => {
+                    let token = token.clone()
+                    let client_id = client_id.clone()
+                    match validate_token(token.clone()) {
+                        .Some(v) => push_event(evt_q, .AuthOk { login: v.login, token: token.clone(), client_id: if v.client_id.len > 0u64 { v.client_id.clone() } else { client_id.clone() }, refresh: "" }),
+                        .None => push_event(evt_q, .AuthFail { message: "That token was rejected by Twitch. Check that it has chat:read and chat:edit.".clone() }),
+                    }
+                },
+                .DeviceStart { client_id } => {
+                    let client_id = client_id.clone()
+                    let fields: Vec<(str, str)> = []
+                    fields.push(("client_id".clone(), client_id.clone()))
+                    fields.push(("scopes".clone(), "chat:read chat:edit".clone()))
+                    let resp_opt = http_post_form("https://id.twitch.tv/oauth2/device", fields)
+                    let resp = match resp_opt {
+                        .Some(r) => r,
+                        .None => { push_event(evt_q, .AuthFail { message: "Could not reach Twitch to start sign-in.".clone() }); continue },
+                    }
+                    if resp.status < 200u16 || resp.status >= 300u16 {
+                        push_event(evt_q, .AuthFail { message: "Twitch refused the sign-in request. Check the client ID.".clone() })
+                        continue
+                    }
+                    let dev = try { resp.json<DeviceResp>()? } catch { _ => { push_event(evt_q, .AuthFail { message: "Unexpected response from Twitch.".clone() }); continue } }
+                    if dev.device_code.len == 0u64 || dev.user_code.len == 0u64 {
+                        push_event(evt_q, .AuthFail { message: if dev.message.len > 0u64 { dev.message } else { "Could not start sign-in.".clone() } })
+                        continue
+                    }
+                    push_event(evt_q, .DeviceCode { user_code: dev.user_code.clone(), verification_uri: dev.verification_uri.clone() })
+                    let fields2: Vec<(str, str)> = []
+                    fields2.push(("client_id".clone(), client_id.clone()))
+                    fields2.push(("scopes".clone(), "chat:read chat:edit".clone()))
+                    fields2.push(("device_code".clone(), dev.device_code.clone()))
+                    fields2.push(("grant_type".clone(), "urn:ietf:params:oauth:grant-type:device_code".clone()))
+                    let deadline = now_ns() + dev.expires_in * 1_000_000_000u64
+                    let interval = if dev.interval < 1u64 { 5u64 } else { dev.interval }
+                    let done = false
+                    while !done && now_ns() < deadline && !is_quit(quit) {
+                        sleep_ms((interval * 1000u64).to_i64())
+                        let poll = http_post_form("https://id.twitch.tv/oauth2/token", fields2)
+                        if poll is .Some(pr) {
+                            if pr.status == 200u16 {
+                                let tr = try { pr.json<TokenResp>()? } catch { _ => { done = true; push_event(evt_q, .AuthFail { message: "Twitch returned an unreadable token response.".clone() }); break } }
+                                if tr.access_token.len > 0u64 {
+                                    match validate_token(tr.access_token.clone()) {
+                                        .Some(v) => push_event(evt_q, .AuthOk { login: v.login, token: tr.access_token, client_id: if v.client_id.len > 0u64 { v.client_id } else { client_id.clone() }, refresh: tr.refresh_token }),
+                                        .None => push_event(evt_q, .AuthFail { message: "Signed in, but the new token failed validation.".clone() }),
+                                    }
+                                    done = true
+                                }
+                            } else {
+                                let msg = try { pr.json<TokenResp>()? } catch { _ => TokenResp {} }
+                                if msg.message.contains("expired") || msg.message.contains("invalid") || msg.message.contains("denied") {
+                                    push_event(evt_q, .AuthFail { message: "Sign-in expired or was denied. Try again.".clone() })
+                                    done = true
+                                }
+                            }
+                        }
+                    }
+                    if !done && !is_quit(quit) {
+                        push_event(evt_q, .AuthFail { message: "Sign-in timed out. Try again.".clone() })
+                    }
+                },
+            }
+        }
+    }
+}

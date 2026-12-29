@@ -1,0 +1,1043 @@
+namespace blood_chat
+
+// ---------------------------------------------------------------------------
+// Persistence
+// ---------------------------------------------------------------------------
+
+fn settings_file() -> str needs { std.sys.Env } {
+    cat2(config_dir(), "/settings.json")
+}
+
+fn layout_file() -> str needs { std.sys.Env } {
+    cat2(config_dir(), "/layout.json")
+}
+
+fn account_file() -> str needs { std.sys.Env } {
+    cat2(config_dir(), "/account.json")
+}
+
+fn logs_dir() -> str needs { std.sys.Env } {
+    cat2(data_dir(), "/logs")
+}
+
+fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let path = settings_file()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return Settings {} }
+    let s = try { std.json.decode<Settings>(text)? } catch { _ => return Settings {} }
+    s
+}
+
+fn load_layout() -> LayoutFile needs { std.sys.Env, std.sys.Fs } {
+    let path = layout_file()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return LayoutFile.defaults() }
+    let l = try { std.json.decode<LayoutFile>(text)? } catch { _ => return LayoutFile.defaults() }
+    l
+}
+
+fn load_account() -> AccountFile needs { std.sys.Env, std.sys.Fs } {
+    let path = account_file()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return AccountFile {} }
+    let a = try { std.json.decode<AccountFile>(text)? } catch { _ => return AccountFile {} }
+    a
+}
+
+fn write_text_atomic(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let ok = try { std.sys.Fs.write_atomic(path, b.view_of())?; true } catch { _ => false }
+    ok
+}
+
+fn write_private(path: str, text: str) needs { std.sys.Fs } {
+    let p = std.path.OsPath.from_str(path)
+    let fd = try { std.sys.Fs.open_mode_os(p, std.sys.OpenHow.Truncate, 0o600u32)? } catch { _ => return }
+    defer std.sys.Fs.close_quiet(move fd)
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let _ = try { std.sys.Fs.write_all(fd, b.view_of())? } catch { _ => () }
+}
+
+fn save_settings_and_layout(s: AppState) needs { std.sys.Env, std.sys.Fs } {
+    ensure_dir(config_dir())
+    let _ = write_text_atomic(settings_file(), std.json.encode(s.settings))
+    let _ = write_text_atomic(layout_file(), std.json.encode(sync_layout(s)))
+}
+
+fn save_account(s: AppState) needs { std.sys.Env, std.sys.Fs } {
+    ensure_dir(config_dir())
+    let a = AccountFile { login: s.account_login.clone(), token: s.account_token.clone(), client_id: s.account_client_id.clone(), refresh: s.account_refresh.clone() }
+    write_private(account_file(), std.json.encode(a))
+}
+
+// ---------------------------------------------------------------------------
+// Small state helpers
+// ---------------------------------------------------------------------------
+
+fn toast(mut s: AppState, text: str) {
+    s.toast = text.clone()
+    s.toast_ticks = 70u64
+}
+
+fn refresh_settings_inputs(mut s: AppState) {
+    s.highlight_input.set(join_list(s.settings.highlights, ", "))
+    s.ignore_input.set(join_list(s.settings.ignores, ", "))
+}
+
+fn emoji_entries() -> Vec<PickerItem> {
+    let out: Vec<PickerItem> = []
+    out.push(PickerItem { code: "🔥", url: "", label: ":fire" })
+    out.push(PickerItem { code: "😂", url: "", label: ":joy" })
+    out.push(PickerItem { code: "❤️", url: "", label: ":heart" })
+    out.push(PickerItem { code: "😭", url: "", label: ":sob" })
+    out.push(PickerItem { code: "👀", url: "", label: ":eyes" })
+    out.push(PickerItem { code: "💀", url: "", label: ":skull" })
+    out.push(PickerItem { code: "😎", url: "", label: ":cool" })
+    out.push(PickerItem { code: "🤔", url: "", label: ":thinking" })
+    out.push(PickerItem { code: "😅", url: "", label: ":sweat_smile" })
+    out.push(PickerItem { code: "🎉", url: "", label: ":tada" })
+    out.push(PickerItem { code: "👏", url: "", label: ":clap" })
+    out.push(PickerItem { code: "🙏", url: "", label: ":pray" })
+    out.push(PickerItem { code: "💯", url: "", label: ":100" })
+    out.push(PickerItem { code: "✨", url: "", label: ":sparkles" })
+    out.push(PickerItem { code: "🥲", url: "", label: ":smiling_face_with_tear" })
+    out.push(PickerItem { code: "😤", url: "", label: ":triumph" })
+    out.push(PickerItem { code: "🫡", url: "", label: ":salute" })
+    out.push(PickerItem { code: "🤝", url: "", label: ":handshake" })
+    out
+}
+
+fn emoji_for_code(word: str) -> str {
+    for it in emoji_entries() {
+        if it.label == word { return it.code.clone() }
+    }
+    ""
+}
+
+fn refresh_picker_items(mut s: AppState) {
+    let items: Vec<PickerItem> = []
+    let ems = emoji_entries()
+    for e in move ems { items.push(move e) }
+    let ch = s.picker_channel.clone()
+    if ch.len > 0u64 && s.emotes_channel.get_view(ch) is .Some(ce) {
+        if s.settings.provider_stv {
+            for key in ce.stv.keys_view() {
+                if items.len() >= 114u64 { break }
+                if ce.stv.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+            }
+        }
+        if s.settings.provider_ffz {
+            for key in ce.ffz.keys_view() {
+                if items.len() >= 114u64 { break }
+                if ce.ffz.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+            }
+        }
+        if s.settings.provider_bttv {
+            for key in ce.bttv.keys_view() {
+                if items.len() >= 114u64 { break }
+                if ce.bttv.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+            }
+        }
+    }
+    if s.settings.provider_stv {
+        for key in s.emotes_global_stv.keys_view() {
+            if items.len() >= 114u64 { break }
+            if s.emotes_global_stv.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+        }
+    }
+    if s.settings.provider_ffz {
+        for key in s.emotes_global_ffz.keys_view() {
+            if items.len() >= 114u64 { break }
+            if s.emotes_global_ffz.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+        }
+    }
+    if s.settings.provider_bttv {
+        for key in s.emotes_global_bttv.keys_view() {
+            if items.len() >= 114u64 { break }
+            if s.emotes_global_bttv.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+        }
+    }
+    s.picker_items = move items
+}
+
+fn insert_emotes(mut dest: Map<str, EmoteDef>, move items: Vec<EmoteDef>) {
+    for e in move items {
+        let code = e.code.clone()
+        dest.insert(code, move e)
+    }
+}
+
+fn run_search(mut s: AppState) {
+    let q = std.text.ascii_lower_str(std.text.trim(s.search_input.value.clone()))
+    s.search_query = q.clone()
+    let results: Vec<SearchHit> = []
+    if q.len == 0u64 {
+        s.search_results = move results
+        return
+    }
+    let keys = s.channels.keys_view().to_vec()
+    for ch in keys {
+        if results.len() >= 100u64 { break }
+        if s.channels.get_view(ch) is .Some(cs) {
+            let i: u64 = cs.messages.len()
+            while i > 0u64 && results.len() < 100u64 {
+                i -= 1u64
+                let m = cs.messages[i]
+                if m.kind == MSG_CHAT || m.kind == MSG_ACTION {
+                    let hay = std.text.ascii_lower_str(cat2(cat2(m.display.clone(), " "), m.text.clone()))
+                    let hay2 = std.text.ascii_lower_str(m.author.clone())
+                    if hay.contains(q.clone()) || hay2.contains(q.clone()) {
+                        results.push(SearchHit { channel: ch.clone(), seq: m.seq, author: m.author.clone(), display: m.display.clone(), time: m.time.clone(), text: m.text.clone(), kind: m.kind })
+                    }
+                }
+            }
+        }
+    }
+    s.search_results = move results
+}
+
+fn complete_composer(mut s: AppState) {
+    let ch = active_channel(s)
+    if ch.len == 0u64 { return }
+    let val = s.composer.value.clone()
+    let caret = std.num.min<u64>(s.composer.selection.caret, val.len)
+    let mut_start: u64 = caret
+    while mut_start > 0u64 {
+        let b = val.byte(mut_start - 1u64)
+        if b == ' ' || b == '\t' || b == '\n' { break }
+        mut_start -= 1u64
+    }
+    let word = val[mut_start..caret].clone()
+    if word.len == 0u64 { return }
+    let mut_repl: str = ""
+    if word.byte(0u64) == ':' {
+        let em = emoji_for_code(word.clone())
+        if em.len > 0u64 {
+            let suffix: str = val[caret..val.len].clone()
+            let add_space = suffix.len == 0u64 || suffix.byte(0u64) != ' '
+            let repl: str = if add_space { cat2(em.clone(), " ") } else { em.clone() }
+            let new_val: str = cat2(cat2(val[0u64..mut_start].clone(), repl.clone()), suffix)
+            s.composer.set(new_val)
+            let pos = mut_start + repl.len
+            s.composer.select(pos, pos)
+            return
+        }
+    }
+    // Exact match first, then prefix match among enabled emotes.
+    let low = std.text.ascii_lower_str(word.clone())
+    let mut_exact: str = ""
+    let mut_prefix: str = ""
+    if s.emotes_channel.get_view(ch.clone()) is .Some(ce) {
+        if s.settings.provider_stv {
+            for key in ce.stv.keys_view() {
+                let k = std.text.ascii_lower_str(key.clone())
+                if k == low { mut_exact = key.clone(); break }
+                if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
+            }
+        }
+        if mut_exact.len == 0u64 && s.settings.provider_ffz {
+            for key in ce.ffz.keys_view() {
+                let k = std.text.ascii_lower_str(key.clone())
+                if k == low { mut_exact = key.clone(); break }
+                if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
+            }
+        }
+        if mut_exact.len == 0u64 && s.settings.provider_bttv {
+            for key in ce.bttv.keys_view() {
+                let k = std.text.ascii_lower_str(key.clone())
+                if k == low { mut_exact = key.clone(); break }
+                if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
+            }
+        }
+    }
+    if mut_exact.len == 0u64 {
+        if s.settings.provider_stv {
+            for key in s.emotes_global_stv.keys_view() {
+                let k = std.text.ascii_lower_str(key.clone())
+                if k == low { mut_exact = key.clone(); break }
+                if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
+            }
+        }
+        if mut_exact.len == 0u64 && s.settings.provider_ffz {
+            for key in s.emotes_global_ffz.keys_view() {
+                let k = std.text.ascii_lower_str(key.clone())
+                if k == low { mut_exact = key.clone(); break }
+                if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
+            }
+        }
+        if mut_exact.len == 0u64 && s.settings.provider_bttv {
+            for key in s.emotes_global_bttv.keys_view() {
+                let k = std.text.ascii_lower_str(key.clone())
+                if k == low { mut_exact = key.clone(); break }
+                if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
+            }
+        }
+    }
+    if mut_exact.len > 0u64 { mut_repl = mut_exact }
+    else if mut_prefix.len > 0u64 { mut_repl = mut_prefix }
+    if mut_repl.len == 0u64 { return }
+    let prefix_part: str = val[0u64..mut_start].clone()
+    let suffix_part: str = val[caret..val.len].clone()
+    let new_val: str = cat2(cat2(cat2(prefix_part, mut_repl.clone()), " "), suffix_part)
+    s.composer.set(new_val)
+    let pos = mut_start + mut_repl.len + 1u64
+    s.composer.select(pos, pos)
+}
+
+fn open_channel(mut s: AppState, raw: str, pause_seq: u64, do_pause: bool) {
+    let ch = normalize_channel(raw)
+    if ch.len == 0u64 { return }
+    // Already open in a tab? Activate that tab and pane.
+    for ti in 0..s.tabs.len() {
+        let t = s.tabs[ti]
+        if tab_has_channel(t, ch.clone()) is .Some(pi) {
+            activate_pane(mut s, ti, pi)
+            if do_pause && s.tabs[ti].panes.len() > pi {
+                s.tabs[ti].panes[pi].paused = true
+                s.tabs[ti].panes[pi].paused_seq = pause_seq
+            }
+            clear_unread(mut s, ch.clone())
+            return
+        }
+    }
+    let p = PaneState { channel: ch.clone(), paused: do_pause, paused_seq: pause_seq }
+    let panes: Vec<PaneState> = []
+    panes.push(move p)
+    let tab = TabState { panes: move panes, active: 0u64 }
+    // Save old draft before switching.
+    let old = active_channel(s)
+    if old.len > 0u64 { s.drafts.insert(old.clone(), s.composer.value.clone()) }
+    s.tabs.push(move tab)
+    s.active_tab = s.tabs.len() - 1u64
+    let draft = s.drafts.lookup(ch.clone()) ?? ""
+    s.composer.set(draft)
+    clear_unread(mut s, ch.clone())
+}
+
+fn request_image(mut s: AppState, img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, url: str) {
+    if url.len == 0u64 { return }
+    if s.images.contains(url.clone()) || s.requested_images.contains(url.clone()) || s.failed_images.contains(url.clone()) { return }
+    s.requested_images.insert(url.clone())
+    img_q.with_mutex { mut items => items.push(ImageCmd.Fetch { key: url.clone(), url: url.clone() }) }
+}
+
+fn request_needed_images(mut s: AppState, img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>) {
+    let wanted: Vec<str> = []
+    let ti = active_tab_index(s)
+    if ti < s.tabs.len() {
+        let t = s.tabs[ti]
+        for pane in t.panes {
+            let ch = pane.channel
+            if s.channels.get_view(ch.clone()) is .Some(cs) {
+                let n = cs.messages.len()
+                let start = if n > 48u64 { n - 48u64 } else { 0u64 }
+                for i in start..n {
+                    let m = cs.messages[i]
+                    if m.kind != MSG_CHAT && m.kind != MSG_ACTION { continue }
+                    let toks = tokenize_message(m.text.clone(), m.emotes.clone())
+                    for tok in toks {
+                        if tok.kind == TOK_TWITCH_EMOTE {
+                            if s.settings.provider_twitch { wanted.push(twitch_emote_url(tok.id.clone())) }
+                        } else {
+                            let url = resolve_emote_url(s, ch.clone(), tok.text.clone())
+                            if url.len > 0u64 { wanted.push(url) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if s.modal is Modal.Emotes {
+        for it in s.picker_items {
+            if it.url.len > 0u64 { wanted.push(it.url.clone()) }
+        }
+    }
+    for url in wanted {
+        request_image(mut s, img_q, url)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Events from workers
+// ---------------------------------------------------------------------------
+
+fn apply_event(mut s: AppState, move ev: UiEvent, send_q: std.sync.Shared<std.sync.Mutex<Vec<SendCmd>>>) {
+    match ev {
+        .Status { text, online } => {
+            s.status_text = text
+            s.online = online
+        },
+        .Joined { .. } => (),
+        .RoomId { channel, room_id } => {
+            let _ = s.channels.modify(channel, |mut c| { c.room_id = room_id.clone() })
+        },
+        .PrivMsg { channel, id, author, display, color, badges, text, emotes, time, is_action, first_msg, bits } => {
+            if is_ignored(s, author.clone()) { return }
+            let (mention, highlight) = classify_message(s, author.clone(), text.clone())
+            let kind = if is_action { MSG_ACTION } else { MSG_CHAT }
+            if highlight && s.settings.notifications {
+                let mut_title: str = "#"
+                mut_title.push(channel.clone())
+                mut_title.push(" · ")
+                mut_title.push(display.clone())
+                s.pending_note = true
+                s.pending_note_title = mut_title
+                let body = if text.len > 150u64 { cat2(text[0u64..150u64].clone(), "…") } else { text.clone() }
+                s.pending_note_body = body
+            }
+            let msg = ChatMessage {
+                seq: 0u64, id, channel: channel.clone(), author, display, color, badges, text, emotes, time,
+                kind, highlight, mention, first_msg, bits,
+            }
+            store_message(mut s, channel, move msg)
+        },
+        .ClearChat { channel, target, seconds, permanent, time } => {
+            let mut_text: str = target.clone()
+            if permanent {
+                mut_text.push(" was banned")
+            } else {
+                mut_text.push(" was timed out for ")
+                mut_text.push_u64(seconds)
+                mut_text.push("s")
+            }
+            let msg = ChatMessage {
+                seq: 0u64, id: "", channel: channel.clone(), author: "", display: "", color: 0u32,
+                badges: [], text: mut_text, emotes: "", time, kind: MSG_ACCENT,
+            }
+            store_message(mut s, channel, move msg)
+        },
+        .SystemLine { channel, text, time, accent } => {
+            if !s.channels.contains(channel.clone()) { return }
+            let msg = ChatMessage {
+                seq: 0u64, id: "", channel: channel.clone(), author: "", display: "", color: 0u32,
+                badges: [], text, emotes: "", time, kind: if accent { MSG_ACCENT } else { MSG_SYSTEM },
+            }
+            store_message(mut s, channel, move msg)
+        },
+        .EmoteSet { channel, provider, scope, emotes } => {
+            if scope == SCOPE_GLOBAL {
+                if provider == PROV_BTTV { insert_emotes(mut s.emotes_global_bttv, move emotes) }
+                else if provider == PROV_FFZ { insert_emotes(mut s.emotes_global_ffz, move emotes) }
+                else if provider == PROV_STV { insert_emotes(mut s.emotes_global_stv, move emotes) }
+            } else {
+                let mut_ce = s.emotes_channel.remove(channel.clone()) ?? ChannelEmotes {}
+                if provider == PROV_BTTV { insert_emotes(mut mut_ce.bttv, move emotes) }
+                else if provider == PROV_FFZ { insert_emotes(mut mut_ce.ffz, move emotes) }
+                else if provider == PROV_STV { insert_emotes(mut mut_ce.stv, move emotes) }
+                s.emotes_channel.insert(channel.clone(), move mut_ce)
+            }
+            if s.modal is Modal.Emotes && (s.picker_channel == channel || channel.len == 0u64) {
+                refresh_picker_items(mut s)
+            }
+        },
+        .Image { key, w, h, frames } => {
+            let pf: Vec<PendingFrame> = []
+            for f in move frames { pf.push(PendingFrame { pixels: f.pixels, delay_ms: f.delay_ms }) }
+            s.pending_uploads.push(PendingImage { key, w, h, frames: move pf })
+        },
+        .ImageFailed { key } => {
+            let _ = s.failed_images.insert(key)
+        },
+        .AuthOk { login, token, client_id, refresh } => {
+            s.account_login = login.clone()
+            s.account_token = token.clone()
+            if client_id.len > 0u64 { s.account_client_id = client_id }
+            s.account_refresh = refresh
+            s.auth_waiting = false
+            s.device_code = ""
+            s.token_input.set("")
+            let msg: str = "Signed in as @"
+            msg.push(login.clone())
+            s.account_msg = msg.clone()
+            s.pending_account_save = true
+            send_q.with_mutex { mut items => items.push(SendCmd.Auth { token: token.clone(), login: login.clone() }) }
+            toast(mut s, msg)
+        },
+        .AuthFail { message } => {
+            s.account_msg = message.clone()
+            s.auth_waiting = false
+            s.device_code = ""
+            if message.contains("rejected the login token") || message.contains("rejected by Twitch") {
+                s.account_token = ""
+                s.account_login = ""
+                s.account_refresh = ""
+                s.pending_account_save = true
+            }
+        },
+        .DeviceCode { user_code, verification_uri } => {
+            s.device_code = user_code
+            s.device_uri = if verification_uri.len > 0u64 { verification_uri } else { "https://www.twitch.tv/activate".clone() }
+            s.auth_waiting = true
+            s.account_msg = "Waiting for you to authorize in the browser…".clone()
+            s.pending_open_url = s.device_uri.clone()
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Update
+// ---------------------------------------------------------------------------
+
+fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>, send_q: std.sync.Shared<std.sync.Mutex<Vec<SendCmd>>>, img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, auth_q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>) {
+    match msg {
+        .Tick => {
+            s.frame_count += 1u64
+            s.anim_ms += 50u64
+            if s.toast_ticks > 0u64 { s.toast_ticks -= 1u64 }
+            // Pull worker events.
+            let events = evt_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<UiEvent>()) }
+            for ev in move events {
+                apply_event(mut s, move ev, send_q)
+            }
+            if s.focus_init {
+                s.focus_init = false
+                if s.modal is Modal.None { cmds.focus(composer_id()) }
+            }
+            request_needed_images(mut s, img_q)
+        },
+        .Quit => cmds.quit(),
+        .OpenSettings => {
+            s.modal = Modal.Settings
+            refresh_settings_inputs(mut s)
+            s.settings_msg = ""
+        },
+        .OpenAccount => {
+            s.modal = Modal.Account
+            s.account_msg = ""
+            s.token_input.set("")
+            if s.client_id_input.value.len == 0u64 { s.client_id_input.set(s.account_client_id.clone()) }
+            if !s.auth_waiting {
+                if s.client_id_input.value.len == 0u64 { cmds.focus(account_client_id()) }
+                else if s.account_login.len == 0u64 { cmds.focus(account_token_id()) }
+            }
+        },
+        .OpenSearch => {
+            s.modal = Modal.Search
+            s.search_input.set(s.search_query.clone())
+            run_search(mut s)
+            cmds.focus(search_field_id())
+        },
+        .OpenSplitPicker => {
+            s.modal = Modal.ChannelPicker
+            s.picker_new_tab = false
+        },
+        .OpenNewTabPicker => {
+            s.modal = Modal.ChannelPicker
+            s.picker_new_tab = true
+        },
+        .OpenEmotes => {
+            let ch = active_channel(s)
+            if ch.len > 0u64 {
+                s.picker_channel = ch
+                refresh_picker_items(mut s)
+                s.modal = Modal.Emotes
+            }
+        },
+        .CloseModal => {
+            s.modal = Modal.None
+            cmds.focus(composer_id())
+        },
+        .Escape => {
+            if !(s.modal is Modal.None) {
+                s.modal = Modal.None
+                cmds.focus(composer_id())
+            } else if s.toast_ticks > 0u64 {
+                s.toast_ticks = 0u64
+            }
+        },
+        .SelectTab { ix } => {
+            switch_tab(mut s, ix)
+            s.pending_save = true
+            cmds.focus(composer_id())
+        },
+        .SelectPane { tab, pane } => {
+            activate_pane(mut s, tab, pane)
+            s.pending_save = true
+            cmds.focus(composer_id())
+        },
+        .PauseActive => {
+            let ti = active_tab_index(s)
+            if ti < s.tabs.len() && s.tabs[ti].panes.len() > 0u64 {
+                let pi = active_pane_index(s)
+                toggle_pause(mut s, ti, pi)
+            }
+        },
+        .TogglePanePause { tab, pane } => toggle_pause(mut s, tab, pane),
+        .ClosePane { tab, pane } => {
+            if tab < s.tabs.len() && s.tabs[tab].panes.len() > 1u64 && pane < s.tabs[tab].panes.len() {
+                let dropped = try { s.tabs[tab].panes.remove(pane)? } catch { std.NotFound { .. } => PaneState { channel: "" } }
+                let _ = dropped
+                let n = s.tabs[tab].panes.len()
+                if s.tabs[tab].active >= n { s.tabs[tab].active = n - 1u64 }
+                if tab == active_tab_index(s) {
+                    let newc = active_channel(s)
+                    let draft = if newc.len > 0u64 { s.drafts.lookup(newc) ?? "" } else { "" }
+                    s.composer.set(draft)
+                }
+                s.pending_save = true
+                cmds.focus(composer_id())
+            }
+        },
+        .CloseTab { ix } => {
+            if s.tabs.len() > 1u64 && ix < s.tabs.len() {
+                let old_active = active_tab_index(s)
+                let dropped = try { s.tabs.remove(ix)? } catch { std.NotFound { .. } => TabState {} }
+                let _ = dropped
+                if s.tabs.len() > 0u64 {
+                    if ix < old_active { s.active_tab = old_active - 1u64 }
+                    else if old_active >= s.tabs.len() { s.active_tab = s.tabs.len() - 1u64 }
+                    let newc = active_channel(s)
+                    let draft = if newc.len > 0u64 { s.drafts.lookup(newc) ?? "" } else { "" }
+                    s.composer.set(draft)
+                    if newc.len > 0u64 { clear_unread(mut s, newc) }
+                } else { s.active_tab = 0u64 }
+                s.pending_save = true
+                cmds.focus(composer_id())
+            }
+        },
+        .OpenChannel { channel } => {
+            open_channel(mut s, channel, 0u64, false)
+            s.pending_save = true
+            cmds.focus(composer_id())
+        },
+        .LeaveChannel { channel } => {
+            leave_channel(mut s, channel.clone(), cmd_q)
+            cmds.focus(composer_id())
+        },
+        .FieldChanged { which, change } => {
+            if which == FIELD_JOIN { let _ = s.join_input.apply_change(change) }
+            else if which == FIELD_HIGHLIGHT { let _ = s.highlight_input.apply_change(change) }
+            else if which == FIELD_IGNORE { let _ = s.ignore_input.apply_change(change) }
+            else if which == FIELD_TOKEN { let _ = s.token_input.apply_change(change) }
+            else if which == FIELD_CLIENT { let _ = s.client_id_input.apply_change(change) }
+            else if which == FIELD_SEARCH {
+                let _ = s.search_input.apply_change(change)
+                run_search(mut s)
+            }
+        },
+        .JoinInputSubmit => {
+            join_from_input(mut s, cmd_q)
+            cmds.focus(composer_id())
+        },
+        .JoinButton => {
+            join_from_input(mut s, cmd_q)
+            cmds.focus(composer_id())
+        },
+        .PickChannel { channel } => {
+            pick_channel(mut s, channel, cmd_q)
+            cmds.focus(composer_id())
+        },
+        .ComposerChanged { change } => {
+            let _ = s.composer.apply_change(change)
+        },
+        .ComposerSubmit => {
+            let ch = active_channel(s)
+            let text = std.text.trim(s.composer.value.clone())
+            if ch.len == 0u64 || text.len == 0u64 { return }
+            if s.account_login.len == 0u64 || s.account_token.len == 0u64 {
+                s.modal = Modal.Account
+                s.account_msg = "Sign in to Twitch before sending messages.".clone()
+                if s.client_id_input.value.len == 0u64 { cmds.focus(account_client_id()) } else { cmds.focus(account_token_id()) }
+                return
+            }
+            send_q.with_mutex { mut items => items.push(SendCmd.Send { channel: ch.clone(), text: text.clone() }) }
+            let last_same = s.history.len() > 0u64 && s.history[s.history.len() - 1u64] == text
+            if !last_same { s.history.push(text.clone()) }
+            s.history_pos = s.history.len()
+            s.history_draft = ""
+            s.composer.set("")
+            let _ = s.drafts.remove(ch);
+            cmds.focus(composer_id())
+        },
+        .ComposerComplete => complete_composer(mut s),
+        .ComposerFocus => cmds.focus(composer_id()),
+        .HistoryPrev => {
+            if s.history.len() == 0u64 { return }
+            if s.history_pos >= s.history.len() { s.history_draft = s.composer.value.clone() }
+            if s.history_pos > 0u64 {
+                s.history_pos -= 1u64
+                s.composer.set(s.history[s.history_pos].clone())
+                let end = s.composer.value.len
+                s.composer.select(end, end)
+            }
+        },
+        .HistoryNext => {
+            if s.history_pos < s.history.len() {
+                s.history_pos += 1u64
+                let text = if s.history_pos >= s.history.len() { s.history_draft.clone() } else { s.history[s.history_pos].clone() }
+                s.composer.set(text)
+                let end = s.composer.value.len
+                s.composer.select(end, end)
+            }
+        },
+        .InsertEmote { text } => {
+            let val = s.composer.value.clone()
+            let caret = std.num.min<u64>(s.composer.selection.caret, val.len)
+            let prefix: str = val[0u64..caret].clone()
+            let suffix: str = val[caret..val.len].clone()
+            let new_val: str = cat2(cat2(prefix, text.clone()), suffix)
+            s.composer.set(new_val)
+            let pos = caret + text.len
+            s.composer.select(pos, pos)
+            s.modal = Modal.None
+            cmds.focus(composer_id())
+        },
+        .SelectFont { size } => {
+            s.settings.font_pt = if size < 11u64 { 11u64 } else if size > 18u64 { 18u64 } else { size }
+            s.pending_save = true
+        },
+        .ToggleSetting { which } => {
+            if which == SET_TIMESTAMPS { s.settings.timestamps = !s.settings.timestamps }
+            else if which == SET_NOTIFICATIONS { s.settings.notifications = !s.settings.notifications }
+            else if which == SET_TWITCH { s.settings.provider_twitch = !s.settings.provider_twitch }
+            else if which == SET_BTTV { s.settings.provider_bttv = !s.settings.provider_bttv }
+            else if which == SET_FFZ { s.settings.provider_ffz = !s.settings.provider_ffz }
+            else if which == SET_STV { s.settings.provider_stv = !s.settings.provider_stv }
+            s.pending_save = true
+        },
+        .ApplyHighlights => {
+            s.settings.highlights = parse_comma_list(s.highlight_input.value.clone())
+            s.settings_msg = "Highlights updated.".clone()
+            s.pending_save = true
+            toast(mut s, "Highlights updated".clone())
+        },
+        .ApplyIgnores => {
+            s.settings.ignores = parse_comma_list(s.ignore_input.value.clone())
+            s.settings_msg = "Ignored users updated.".clone()
+            s.pending_save = true
+            toast(mut s, "Ignore list updated".clone())
+        },
+        .AccountSignIn => {
+            let cid = std.text.trim(s.client_id_input.value.clone())
+            if cid.len == 0u64 {
+                s.account_msg = "Enter your Twitch app client ID first.".clone()
+                cmds.focus(account_client_id())
+                return
+            }
+            s.account_client_id = cid.clone()
+            s.account_msg = "Contacting Twitch…".clone()
+            s.auth_waiting = true
+            s.pending_account_save = true
+            auth_q.with_mutex { mut items => items.push(AuthCmd.DeviceStart { client_id: cid.clone() }) }
+        },
+        .AccountUseToken => {
+            let tok = std.text.trim(s.token_input.value.clone())
+            if tok.len == 0u64 {
+                s.account_msg = "Paste an access token first.".clone()
+                cmds.focus(account_token_id())
+                return
+            }
+            let cid = std.text.trim(s.client_id_input.value.clone())
+            s.account_client_id = cid.clone()
+            s.account_msg = "Checking token with Twitch…".clone()
+            auth_q.with_mutex { mut items => items.push(AuthCmd.Token { token: tok, client_id: cid }) }
+        },
+        .AccountSignOut => {
+            s.account_login = ""
+            s.account_token = ""
+            s.account_refresh = ""
+            s.auth_waiting = false
+            s.device_code = ""
+            s.token_input.set("")
+            s.account_msg = "Signed out.".clone()
+            s.pending_account_save = true
+            send_q.with_mutex { mut items => items.push(SendCmd.Auth { token: "".clone(), login: "".clone() }) }
+            toast(mut s, "Signed out".clone())
+        },
+        .OpenAuthUrl => {
+            s.pending_open_url = if s.device_uri.len > 0u64 { s.device_uri.clone() } else { "https://www.twitch.tv/activate".clone() }
+        },
+        .ExportSettings => { s.pending_export = true },
+        .ImportSettings => { s.pending_import = true },
+        .SearchJump { channel, seq } => {
+            s.modal = Modal.None
+            open_channel(mut s, channel, seq, true)
+            s.pending_save = true
+            cmds.focus(composer_id())
+        },
+        .DismissToast => { s.toast_ticks = 0u64 },
+    }
+}
+
+fn toggle_pause(mut s: AppState, tab: u64, pane: u64) {
+    if tab >= s.tabs.len() || pane >= s.tabs[tab].panes.len() { return }
+    let ch = s.tabs[tab].panes[pane].channel.clone()
+    let now_paused = !s.tabs[tab].panes[pane].paused
+    s.tabs[tab].panes[pane].paused = now_paused
+    if now_paused {
+        let last_seq: u64 = if s.channels.get_view(ch) is .Some(cs) && cs.messages.len() > 0u64 { cs.messages[cs.messages.len() - 1u64].seq } else { 0u64 }
+        s.tabs[tab].panes[pane].paused_seq = last_seq
+    } else if tab == active_tab_index(s) {
+        clear_unread(mut s, ch)
+    }
+}
+
+fn join_from_input(mut s: AppState, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>) {
+    let raw = std.text.trim(s.join_input.value.clone())
+    let ch = normalize_channel(raw)
+    if ch.len == 0u64 {
+        toast(mut s, "Enter a valid Twitch channel name".clone())
+        return
+    }
+    let already = joined_index(s, ch.clone()) < s.joined.len()
+    let _ = add_channel(mut s, ch.clone())
+    if !already {
+        cmd_q.with_mutex { mut items => items.push(UiCmd.Join { channel: ch.clone() }) }
+    }
+    s.join_input.set("")
+    open_channel(mut s, ch, 0u64, false)
+    s.pending_save = true
+}
+
+fn pick_channel(mut s: AppState, raw: str, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>) {
+    let ch = normalize_channel(raw)
+    if ch.len == 0u64 { return }
+    let already = joined_index(s, ch.clone()) < s.joined.len()
+    let _ = add_channel(mut s, ch.clone())
+    if !already { cmd_q.with_mutex { mut items => items.push(UiCmd.Join { channel: ch.clone() }) } }
+    if s.picker_new_tab {
+        let old = active_channel(s)
+        if old.len > 0u64 { s.drafts.insert(old.clone(), s.composer.value.clone()) }
+        let p: Vec<PaneState> = []
+        p.push(PaneState { channel: ch.clone(), paused: false, paused_seq: 0u64 })
+        s.tabs.push(TabState { panes: move p, active: 0u64 })
+        s.active_tab = s.tabs.len() - 1u64
+        let draft = s.drafts.lookup(ch.clone()) ?? ""
+        s.composer.set(draft)
+    } else {
+        let ti = active_tab_index(s)
+        if ti < s.tabs.len() && s.tabs[ti].panes.len() == 1u64 {
+            let old = active_channel(s)
+            if old.len > 0u64 { s.drafts.insert(old.clone(), s.composer.value.clone()) }
+            s.tabs[ti].panes.push(PaneState { channel: ch.clone(), paused: false, paused_seq: 0u64 })
+            s.tabs[ti].active = 1u64
+            let draft = s.drafts.lookup(ch.clone()) ?? ""
+            s.composer.set(draft)
+        }
+    }
+    clear_unread(mut s, ch)
+    s.picker_new_tab = false
+    s.modal = Modal.None
+    s.pending_save = true
+}
+
+fn leave_channel(mut s: AppState, raw: str, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>) {
+    let ch = normalize_channel(raw)
+    if ch.len == 0u64 { return }
+    if ch == active_channel(s) { let _ = s.drafts.remove(ch.clone()) }
+    joined_remove(mut s.joined, ch.clone())
+    cmd_q.with_mutex { mut items => items.push(UiCmd.Leave { channel: ch.clone() }) }
+    // Remove from every tab.
+    let ti: u64 = 0u64
+    while ti < s.tabs.len() {
+        let pi: u64 = 0u64
+        while pi < s.tabs[ti].panes.len() {
+            if s.tabs[ti].panes[pi].channel == ch {
+                let dropped = try { s.tabs[ti].panes.remove(pi)? } catch { std.NotFound { .. } => PaneState { channel: "" } }
+                let _ = dropped
+            } else { pi += 1u64 }
+        }
+        if s.tabs[ti].panes.len() == 0u64 {
+            let dropped_tab = try { s.tabs.remove(ti)? } catch { std.NotFound { .. } => TabState {} }
+            let _ = dropped_tab
+        } else { ti += 1u64 }
+    }
+    if s.tabs.len() > 0u64 {
+        if s.active_tab >= s.tabs.len() { s.active_tab = s.tabs.len() - 1u64 }
+        let at = active_tab_index(s)
+        if s.tabs[at].active >= s.tabs[at].panes.len() { s.tabs[at].active = 0u64 }
+        let newc = active_channel(s)
+        let draft = if newc.len > 0u64 { s.drafts.lookup(newc) ?? "" } else { "" }
+        s.composer.set(draft)
+    } else { s.active_tab = 0u64 }
+    let _ = s.channels.remove(ch);
+    s.pending_save = true
+    toast(mut s, cat2(cat2("Left #", ch), ""));
+}
+
+// ---------------------------------------------------------------------------
+// Image uploads and side effects on the UI thread
+// ---------------------------------------------------------------------------
+
+fn process_uploads(mut s: AppState, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if s.pending_uploads.len() == 0u64 { return }
+    let ups = std.mem.replace(mut s.pending_uploads, Vec.new<PendingImage>())
+    for up in ups {
+        let key = up.key.clone()
+        let pxw = up.w.to_u64()
+        let pxh = up.h.to_u64()
+        let frames = up.frames
+        let ids: Vec<ui.ImageId> = []
+        let delays: Vec<u32> = []
+        r.with_window(ui.app.MAIN, |mut w| {
+            for f in frames {
+                let id = w.upload_image(f.pixels.view_of(), pxw, pxh)
+                ids.push(id)
+                delays.push(f.delay_ms)
+            }
+        })
+        s.images.insert(key, EmoteImage { w: up.w, h: up.h, frames: ids, delays })
+    }
+}
+
+fn run_effects(mut s: AppState, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
+    let _ = r
+    // Desktop notifications.
+    if s.pending_note {
+        s.pending_note = false
+        let title = s.pending_note_title.clone()
+        let body = s.pending_note_body.clone()
+        let _ = try { ui.desktop.notify(ui.desktop.Notification { title, body })? } catch { _ => () }
+    }
+    // Open a URL in the default browser.
+    if s.pending_open_url.len > 0u64 {
+        let url = s.pending_open_url.clone()
+        s.pending_open_url = ""
+        let _ = try { ui.desktop.open_url(url)? } catch { _ => () }
+    }
+    // Settings save.
+    if s.pending_save {
+        s.pending_save = false
+        save_settings_and_layout(s)
+    }
+    if s.pending_account_save {
+        s.pending_account_save = false
+        save_account(s)
+    }
+    // Export settings.
+    if s.pending_export {
+        s.pending_export = false
+        let opts = ui.desktop.SaveFileOptions {
+            title: .Some("Export Blood Chat settings"), prompt: .Some("Export"),
+            default_name: .Some("blood-chat-settings.json"), allowed_extensions: ["json"],
+        }
+        let picked = try { ui.desktop.save_file(opts)? } catch { _ => .None }
+        if picked is .Some(path) {
+            let text = std.json.encode(s.settings)
+            if write_text_atomic(path, text) {
+                s.settings_msg = cat2("Exported settings to ", path)
+                toast(mut s, "Settings exported".clone())
+            } else { s.settings_msg = "Could not write that file.".clone() }
+        }
+    }
+    // Import settings.
+    if s.pending_import {
+        s.pending_import = false
+        let opts = ui.desktop.OpenFileOptions {
+            title: .Some("Import Blood Chat settings"), prompt: .Some("Import"),
+            allowed_extensions: ["json"],
+        }
+        let picked = try { ui.desktop.open_files(opts)? } catch { _ => .None }
+        if picked is .Some(paths) && paths.len() > 0u64 {
+            let path = paths[0u64].clone()
+            let text = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+            let imported = try { std.json.decode<Settings>(text)? } catch { _ => Settings { font_pt: 999u64 } }
+            if imported.font_pt == 999u64 {
+                s.settings_msg = "Could not import that file.".clone()
+                toast(mut s, "Import failed".clone())
+            } else {
+                s.settings = imported.sanitized()
+                refresh_settings_inputs(mut s)
+                s.pending_save = true
+                s.settings_msg = "Settings imported.".clone()
+                toast(mut s, "Settings imported".clone())
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Runner shell and entry point
+// ---------------------------------------------------------------------------
+
+fn shell(_s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window(ui.app.MAIN, "Blood Chat", 1320.0, 860.0)
+    sh.every("tick", std.time.millis(50), .Tick)
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+}
+
+pub fn main() -> u8 {
+    provide { IrcTls, http.Client.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        ensure_dir(config_dir())
+        ensure_dir(data_dir())
+        ensure_dir(logs_dir())
+        let settings = load_settings()
+        let layout = load_layout()
+        let account = load_account()
+        let state = init_state(settings, layout, account)
+        refresh_settings_inputs(mut state)
+        let env_cid = std.sys.Env.var("BLOOD_CHAT_CLIENT_ID") ?? ""
+        if state.client_id_input.value.len == 0u64 {
+            let cid = if state.account_client_id.len > 0u64 { state.account_client_id.clone() } else { env_cid }
+            state.client_id_input.set(cid)
+        }
+        let log_dir = logs_dir()
+        let cmd_q = std.sync.Shared.new_mutex(Vec.new<UiCmd>())
+        let send_q = std.sync.Shared.new_mutex(Vec.new<SendCmd>())
+        let meta_q = std.sync.Shared.new_mutex(Vec.new<MetaCmd>())
+        let img_q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
+        let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+        let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        // Initial worker requests.
+        for ch in state.joined { cmd_q.with_mutex { mut items => items.push(UiCmd.Join { channel: ch.clone() }) } }
+        meta_q.with_mutex { mut items => items.push(MetaCmd.Globals) }
+        if state.account_token.len > 0u64 {
+            let tok = state.account_token.clone()
+            let cid = state.account_client_id.clone()
+            auth_q.with_mutex { mut items => items.push(AuthCmd.Token { token: tok.clone(), client_id: cid }) }
+            if state.account_login.len > 0u64 {
+                let login = state.account_login.clone()
+                send_q.with_mutex { mut items => items.push(SendCmd.Auth { token: tok, login }) }
+            }
+        }
+        let rc = scope {
+            let t_irc = fork {
+                let a = cmd_q.share(); let b = evt_q.share(); let c = meta_q.share(); let q = quit.share()
+                irc_worker(a, b, c, q, log_dir.clone())
+                q.release_atomic(); c.release_mutex(); b.release_mutex(); a.release_mutex()
+            }
+            let t_writer = fork {
+                let a = send_q.share(); let b = evt_q.share(); let q = quit.share()
+                writer_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_meta = fork {
+                let a = meta_q.share(); let b = evt_q.share(); let q = quit.share()
+                meta_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img1 = fork {
+                let a = img_q.share(); let b = evt_q.share(); let q = quit.share()
+                image_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img2 = fork {
+                let a = img_q.share(); let b = evt_q.share(); let q = quit.share()
+                image_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_auth = fork {
+                let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
+                auth_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            defer r.close()
+            let running = true
+            while running {
+                if !r.next(mut state, shell, draw_main, |mut s, move msg, mut cmds| { update(mut s, move msg, mut cmds, cmd_q, send_q, img_q, auth_q, evt_q) }) { running = false; break }
+                process_uploads(mut state, mut r)
+                run_effects(mut state, mut r)
+            }
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move t_irc)
+            let _ = std.tasks.Task.join(move t_writer)
+            let _ = std.tasks.Task.join(move t_meta)
+            let _ = std.tasks.Task.join(move t_img1)
+            let _ = std.tasks.Task.join(move t_img2)
+            let _ = std.tasks.Task.join(move t_auth)
+            0u8
+        }
+        cmd_q.release_mutex(); send_q.release_mutex(); meta_q.release_mutex(); img_q.release_mutex(); auth_q.release_mutex(); evt_q.release_mutex(); quit.release_atomic()
+        rc
+    }
+}

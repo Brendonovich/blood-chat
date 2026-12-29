@@ -1,0 +1,164 @@
+namespace blood_chat
+
+fn test_state() -> AppState {
+    let layout = LayoutFile.defaults()
+    let acc = AccountFile { login: "ada", token: "t", client_id: "c", refresh: "" }
+    init_state(Settings {}, layout, acc)
+}
+
+fn test_msg(channel: str, author: str, text: str) -> ChatMessage {
+    ChatMessage { seq: 0u64, id: "", channel: channel.clone(), author: author.clone(), display: author.clone(), color: 0u32, badges: [], text: text.clone(), emotes: "", time: "12:00" }
+}
+
+test "state restores layout and clamps invalid data" {
+    let layout = LayoutFile {
+        channels: ["#Forsen", "bad name", "forsen", "xqc"],
+        tabs: [TabCfg { panes: [PaneCfg { channel: "forsen" }, PaneCfg { channel: "xqc" }, PaneCfg { channel: "forsen" }], active: 9u64 }],
+        active_tab: 4u64,
+    }
+    let s = init_state(Settings { font_pt: 99u64, highlights: [" forsen ", "FORSEN", "", "mods"] }, layout, AccountFile {})
+    assert s.joined.len() == 2u64 && s.joined[0u64] == "forsen" && s.joined[1u64] == "xqc"
+    assert s.tabs.len() == 1u64 && s.tabs[0u64].panes.len() == 2u64
+    assert s.tabs[0u64].active == 0u64 && s.active_tab == 0u64
+    assert s.settings.font_pt == 18u64
+    assert s.settings.highlights.len() == 2u64
+}
+
+test "state add and remove channels" {
+    let s = test_state()
+    assert s.joined.len() == 2u64
+    let ch = add_channel(mut s, "  #Twitch ")
+    assert ch == "twitch" && s.joined.len() == 3u64 && s.channels.contains("twitch")
+    let dup = add_channel(mut s, "XQC")
+    assert dup == "xqc" && s.joined.len() == 3u64
+    assert add_channel(mut s, "no good") == ""
+    assert joined_index(s, "forsen") == 1u64
+}
+
+test "state stores messages, sequence numbers and unread counters" {
+    let s = test_state()
+    let m1 = test_msg("forsen", "bob", "hello")
+    store_message(mut s, "forsen", move m1)
+    let m2 = test_msg("forsen", "carol", "second")
+    m2.highlight = true
+    store_message(mut s, "forsen", move m2)
+    // forsen is on screen in the active tab, so no unread.
+    let cs1 = s.channels.remove("forsen".clone()) ?? ChannelState {}
+    assert cs1.messages.len() == 2u64 && cs1.unread == 0u64
+    assert cs1.messages[1u64].seq == 2u64
+    s.channels.insert("forsen".clone(), move cs1)
+    // A message while its channel is on screen but paused counts as unread.
+    toggle_pause(mut s, 0u64, 1u64)
+    let m3 = test_msg("forsen", "dave", "while paused")
+    m3.highlight = true
+    store_message(mut s, "forsen", move m3)
+    let cs2 = s.channels.remove("forsen".clone()) ?? ChannelState {}
+    assert cs2.unread == 1u64 && cs2.unread_hl == 1u64
+    s.channels.insert("forsen".clone(), move cs2)
+    let _ = add_channel(mut s, "twitch")
+    let m4 = test_msg("twitch", "eve", "offscreen")
+    store_message(mut s, "twitch", move m4)
+    let cs3 = s.channels.remove("twitch".clone()) ?? ChannelState {}
+    assert cs3.unread == 1u64
+    s.channels.insert("twitch".clone(), move cs3)
+    clear_unread(mut s, "twitch")
+    let cs4 = s.channels.remove("twitch".clone()) ?? ChannelState {}
+    assert cs4.unread == 0u64
+    s.channels.insert("twitch".clone(), move cs4)
+}
+
+test "state pause snapshot and search jump" {
+    let s = test_state()
+    let a = test_msg("forsen", "bob", "alpha")
+    store_message(mut s, "forsen", move a)
+    let b = test_msg("forsen", "bob", "beta")
+    store_message(mut s, "forsen", move b)
+    toggle_pause(mut s, 0u64, 1u64)
+    assert s.tabs[0u64].panes[1u64].paused && s.tabs[0u64].panes[1u64].paused_seq == 2u64
+    let c = test_msg("forsen", "bob", "gamma")
+    store_message(mut s, "forsen", move c)
+    assert s.tabs[0u64].panes[1u64].paused_seq == 2u64
+    toggle_pause(mut s, 0u64, 1u64)
+    assert !s.tabs[0u64].panes[1u64].paused
+}
+
+test "state highlight and ignore classification" {
+    let s = test_state()
+    s.settings.highlights = ["forsen", "mods"]
+    s.settings.ignores = ["Nightbot"]
+    let (m1, h1) = classify_message(s, "bob", "hello forsen")
+    assert h1 && !m1
+    let (m2, h2) = classify_message(s, "ada", "ada is here")
+    assert !m2 && !h2
+    let (m3, h3) = classify_message(s, "bob", "hey ADA come look")
+    assert m3 && h3
+    let (m4, h4) = classify_message(s, "bob", "ordinary chatter")
+    assert !m4 && !h4
+    assert is_ignored(s, "nightbot") && !is_ignored(s, "bob")
+}
+
+test "state opens channels in tabs and keeps drafts" {
+    let s = test_state()
+    s.composer.set("hello xqc draft")
+    open_channel(mut s, "twitch", 0u64, false)
+    assert s.tabs.len() == 2u64 && s.active_tab == 1u64 && active_channel(s) == "twitch"
+    assert s.composer.value.len() == 0u64
+    switch_tab(mut s, 0u64)
+    assert s.composer.value == "hello xqc draft"
+    // Opening an already-open channel selects its tab instead of adding one.
+    open_channel(mut s, "forsen", 0u64, false)
+    assert s.tabs.len() == 2u64 && s.active_tab == 0u64 && active_pane_index(s) == 1u64
+    // Jumping to a search hit pauses that pane at the target sequence.
+    open_channel(mut s, "twitch", 5u64, true)
+    assert s.tabs.len() == 2u64 && s.active_tab == 1u64
+    assert s.tabs[1u64].panes[0u64].paused && s.tabs[1u64].panes[0u64].paused_seq == 5u64
+}
+
+test "state search finds messages newest first across channels" {
+    let s = test_state()
+    let m1 = test_msg("forsen", "bob", "alpha beta")
+    store_message(mut s, "forsen", move m1)
+    let m2 = test_msg("xqc", "carol", "Beta tester")
+    store_message(mut s, "xqc", move m2)
+    let m3 = test_msg("forsen", "dave", "nothing")
+    store_message(mut s, "forsen", move m3)
+    s.search_input.set("BETA")
+    run_search(mut s)
+    assert s.search_query == "beta" && s.search_results.len() == 2u64
+    assert s.search_results[0u64].channel == "xqc" && s.search_results[1u64].author == "bob"
+    s.search_input.set("zzz")
+    run_search(mut s)
+    assert s.search_results.len() == 0u64
+}
+
+test "state emote lookup respects provider priority and toggles" {
+    let s = test_state()
+    let ce = ChannelEmotes {}
+    ce.bttv.insert("Wave".clone(), EmoteDef { code: "Wave".clone(), url: "bttv".clone() })
+    ce.stv.insert("Wave".clone(), EmoteDef { code: "Wave".clone(), url: "stv".clone() })
+    s.emotes_channel.insert("forsen".clone(), move ce)
+    s.emotes_global_bttv.insert("Global".clone(), EmoteDef { code: "Global".clone(), url: "gbttv".clone() })
+    assert resolve_emote_url(s, "forsen", "Wave") == "stv"
+    s.settings.provider_stv = false
+    assert resolve_emote_url(s, "forsen", "Wave") == "bttv"
+    assert resolve_emote_url(s, "xqc", "Global") == "gbttv"
+    s.settings.provider_bttv = false
+    assert resolve_emote_url(s, "forsen", "Wave") == ""
+}
+
+test "state text lists, emoji and layout encoding" {
+    assert parse_list([" a ", "A", "", "b"]).len() == 2u64
+    let l = parse_comma_list("one, two, , THREE")
+    assert l.len() == 3u64 && l[2u64] == "THREE"
+    assert join_list(l, ", ") == "one, two, THREE"
+    assert emoji_for_code(":fire") == "🔥"
+    assert emoji_for_code(":nope") == ""
+    let s = test_state()
+    let layout = sync_layout(s)
+    let enc = std.json.encode(layout)
+    let back = std.json.decode<LayoutFile>(enc)?
+    assert back.channels.len() == 2u64 && back.tabs[0u64].panes.len() == 2u64
+    let st = Settings { highlights: ["a"], ignores: ["b"], font_pt: 14u64, notifications: false }
+    let st2 = std.json.decode<Settings>(std.json.encode(st))?
+    assert st2.highlights[0u64] == "a" && st2.font_pt == 14u64 && !st2.notifications
+}

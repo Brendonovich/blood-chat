@@ -1,0 +1,12 @@
+namespace blood_chat
+
+/// Blocking TLS 1.2 TCP for Twitch IRC. macOS uses SecureTransport (libs/irc_tls/tls_mac.c);
+/// Blood's pure TLS stack is TLS 1.3-only and Twitch chat still requires TLS 1.2.
+/// open returns a positive handle, or a negative error code.
+/// read returns >0 bytes, 0 on close, -2 on a 150 ms read timeout, -1 on error.
+shareable extern service IrcTls {
+    fn open(host: [u8], port: u16, timeout_ms: u32) -> i64 = "bc_tls_open"
+    fn read(handle: i64, mut out: [u8]) -> i64 = "bc_tls_read"
+    fn write(handle: i64, data: [u8]) -> i64 = "bc_tls_write"
+    fn close(handle: i64) = "bc_tls_close"
+}

@@ -1,0 +1,634 @@
+namespace blood_chat
+
+// ---------------------------------------------------------------------------
+// Persisted configuration (JSON on disk; exported/imported from Settings)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, Eq, Show)
+pub struct Settings {
+    timestamps: bool = true,
+    provider_twitch: bool = true,
+    provider_bttv: bool = true,
+    provider_ffz: bool = true,
+    provider_stv: bool = true,
+    highlights: Vec<str> = []
+    ignores: Vec<str> = []
+    notifications: bool = true,
+    font_pt: u64 = 13
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PaneCfg {
+    channel: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TabCfg {
+    panes: Vec<PaneCfg> = []
+    active: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LayoutFile {
+    channels: Vec<str> = []
+    tabs: Vec<TabCfg> = []
+    active_tab: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AccountFile {
+    login: str = ""
+    token: str = ""
+    client_id: str = ""
+    refresh: str = ""
+}
+
+pub fn Settings.defaults() -> Settings { Settings {} }
+
+pub fn LayoutFile.defaults() -> LayoutFile {
+    let channels: Vec<str> = []
+    channels.push("xqc")
+    channels.push("forsen")
+    let panes: Vec<PaneCfg> = []
+    panes.push(PaneCfg { channel: "xqc" })
+    panes.push(PaneCfg { channel: "forsen" })
+    let tabs: Vec<TabCfg> = []
+    tabs.push(TabCfg { panes: panes, active: 0u64 })
+    LayoutFile { channels, tabs, active_tab: 0u64 }
+}
+
+pub fn AccountFile.empty() -> AccountFile { AccountFile {} }
+
+// ---------------------------------------------------------------------------
+// Channel names, colours and time labels
+// ---------------------------------------------------------------------------
+
+/// Lowercase, trim and strip a leading '#'. Returns "" when it is not a valid Twitch login.
+pub fn normalize_channel(raw: str) -> str {
+    let s = std.text.trim(raw)
+    if s.len == 0u64 { return "" }
+    let body: str = if s.byte(0u64) == '#' { s[1..s.len].clone() } else { s.clone() }
+    if body.len == 0u64 || body.len > 25u64 { return "" }
+    let low = std.text.ascii_lower_str(body)
+    let bs: [u8] = low
+    for i in 0..bs.len {
+        let b = bs[i]
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+        if !ok { return "" }
+    }
+    low
+}
+
+/// Parse "#RRGGBB"; returns 0 when the tag is missing or malformed.
+pub fn parse_hex_color(raw: str) -> u32 {
+    let s = std.text.trim(raw)
+    if s.len != 7u64 || s.byte(0u64) != '#' { return 0u32 }
+    let acc: u32 = 0u32
+    let i: u64 = 1u64
+    while i < 7u64 {
+        let b = s.byte(i)
+        let d: u32 = if b >= '0' && b <= '9' {
+            (b - '0').to_u32()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a').to_u32() + 10u32
+        } else if b >= 'A' && b <= 'F' {
+            (b - 'A').to_u32() + 10u32
+        } else {
+            return 0u32
+        }
+        acc = (acc << 4u32) | d
+        i += 1u64
+    }
+    acc
+}
+
+const NAME_PALETTE: [u32; 10] = [
+    0xff8a80u32, 0xffb74du32, 0xffd54fu32, 0xa5d6a7u32, 0x80cbc4u32,
+    0x81d4fau32, 0x90caf9u32, 0xb39ddbu32, 0xf48fb1u32, 0xce93d8u32,
+]
+
+/// Stable readable colour for a user without a Twitch colour tag.
+pub fn fallback_color(login: str) -> u32 {
+    let h: u64 = 1469598103934665603u64
+    let bs: [u8] = login
+    for i in 0..bs.len {
+        h = (h ^ bs[i].to_u64()).wrapping_mul(1099511628211u64)
+    }
+    let idx: u64 = h % 10u64
+    NAME_PALETTE[idx]
+}
+
+pub fn fmt_usize(n: u64) -> str {
+    let s: str = ""
+    s.push_u64(n)
+    s
+}
+
+pub fn two_digits(n: u8) -> str {
+    let s: str = if n < 10u8 { "0" } else { "" }
+    s.push_u64(n.to_u64())
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Twitch tags and IRC line parsing
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct IrcTag {
+    key: str
+    value: str
+}
+
+@derive(Eq, Show)
+pub struct IrcLine {
+    tags: Vec<IrcTag>
+    prefix: str
+    command: str
+    params: Vec<str>
+    trailing: str
+}
+
+fn irc_unescape(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len)
+    let i: u64 = 0u64
+    while i < raw.len {
+        let b = raw.byte(i)
+        if b == 92u8 && i + 1u64 < raw.len {
+            let n = raw.byte(i + 1u64)
+            if n == 's' { out.push_byte(32u8) }
+            else if n == ':' { out.push_byte(59u8) }
+            else if n == 'r' { out.push_byte(13u8) }
+            else if n == 'n' { out.push_byte(10u8) }
+            else { out.push_byte(n) }
+            i += 2u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// Parse one IRC line (without CR/LF) with IRCv3 tags, prefix, command, params and trailing.
+pub fn parse_irc(line: str) -> IrcLine {
+    let s = std.text.trim(line)
+    let tags: Vec<IrcTag> = []
+    let prefix: str = ""
+    let at: u64 = 0u64
+    if s.len > 0u64 && s.byte(0u64) == '@' {
+        let i: u64 = 1u64
+        while i < s.len && s.byte(i) != ' ' { i += 1u64 }
+        let tag_body = s[1u64..i].clone()
+        for part in tag_body.split(";") {
+            if part.len == 0u64 { continue }
+            let eq = part.find("=") ?? part.len
+            if eq >= part.len {
+                tags.push(IrcTag { key: part.clone(), value: "" })
+            } else {
+                tags.push(IrcTag { key: part[0u64..eq].clone(), value: irc_unescape(part[eq + 1u64..part.len]) })
+            }
+        }
+        while i < s.len && s.byte(i) == ' ' { i += 1u64 }
+        at = i
+    }
+    if at < s.len && s.byte(at) == ':' {
+        let j0: u64 = at + 1u64
+        let j = j0
+        while j < s.len && s.byte(j) != ' ' { j += 1u64 }
+        prefix = s[at + 1u64..j].clone()
+        while j < s.len && s.byte(j) == ' ' { j += 1u64 }
+        at = j
+    }
+    let k0: u64 = at
+    let k = k0
+    while k < s.len && s.byte(k) != ' ' { k += 1u64 }
+    let command = s[at..k].clone()
+    let params: Vec<str> = []
+    let trailing: str = ""
+    let p: u64 = k
+    while p < s.len {
+        while p < s.len && s.byte(p) == ' ' { p += 1u64 }
+        if p >= s.len { break }
+        if s.byte(p) == ':' {
+            trailing = s[p + 1u64..s.len].clone()
+            break
+        }
+        let start = p
+        while p < s.len && s.byte(p) != ' ' { p += 1u64 }
+        params.push(s[start..p].clone())
+    }
+    IrcLine { tags, prefix, command, params, trailing }
+}
+
+pub fn irc_tag(line: IrcLine, key: str) -> Option<str> {
+    for i in 0..line.tags.len() {
+        if line.tags[i].key == key { return .Some(line.tags[i].value.clone()) }
+    }
+    .None
+}
+
+pub fn irc_tag_or(line: IrcLine, key: str, fallback: str) -> str {
+    irc_tag(line, key) ?? fallback
+}
+
+pub fn irc_tag_u64(line: IrcLine, key: str) -> u64 {
+    let v = irc_tag(line, key) ?? ""
+    if v.len == 0u64 { return 0u64 }
+    std.num.parse_u64(v) ?? 0u64
+}
+
+// ---------------------------------------------------------------------------
+// Badges and message text tokens
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct Badge {
+    name: str
+    version: str
+}
+
+pub fn parse_badges(tag: str) -> Vec<Badge> {
+    let out: Vec<Badge> = []
+    if tag.len == 0u64 { return out }
+    for part in tag.split(",") {
+        if part.len == 0u64 { continue }
+        let slash = part.find("/") ?? part.len
+        let name = part[0u64..slash].clone()
+        let version = if slash + 1u64 < part.len { part[slash + 1u64..part.len].clone() } else { "" }
+        out.push(Badge { name, version })
+    }
+    out
+}
+
+/// Compact text for a badge; "" means the badge is not shown.
+pub fn badge_label(name: str) -> str {
+    match name {
+        "broadcaster" => "LIVE",
+        "moderator" => "MOD",
+        "vip" => "VIP",
+        "staff" => "STAFF",
+        "admin" => "ADMIN",
+        "global_mod" => "GMOD",
+        "subscriber" => "SUB",
+        "founder" => "FOUNDER",
+        "premium" => "PRIME",
+        "turbo" => "TURBO",
+        "partner" => "PARTNER",
+        "bits" => "BITS",
+        "bits-leader" => "BITS",
+        "sub-gifter" => "GIFTER",
+        "artist-badge" => "ARTIST",
+        _ => "",
+    }
+}
+
+/// Colour bucket for a badge: 0 accent, 1 green, 2 violet, 3 amber, 4 blue, 5 muted.
+pub fn badge_tone(name: str) -> u8 {
+    match name {
+        "broadcaster" => 0u8,
+        "moderator" => 1u8,
+        "vip" | "staff" | "admin" | "global_mod" => 2u8,
+        "subscriber" | "founder" | "bits" | "bits-leader" | "sub-gifter" => 3u8,
+        "premium" | "turbo" | "partner" => 4u8,
+        _ => 5u8,
+    }
+}
+
+pub const TOK_TEXT: u8 = 0u8
+pub const TOK_TWITCH_EMOTE: u8 = 1u8
+pub const TOK_WORD: u8 = 2u8
+
+@derive(Eq, Show)
+pub struct Token {
+    kind: u8
+    text: str
+    id: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct EmoteRange {
+    start: u64
+    end: u64
+}
+
+pub struct ByteRange {
+    id: str
+    start: u64
+    end: u64
+}
+
+/// Parse "25:0-4,6-10/1902:12-15" into character ranges.
+pub fn parse_emotes_tag(tag: str) -> Vec<(str, EmoteRange)> {
+    let out: Vec<(str, EmoteRange)> = []
+    if tag.len == 0u64 { return out }
+    for g in tag.split("/") {
+        let group = g.clone()
+        if group.len == 0u64 { continue }
+        let colon = group.find(":") ?? continue
+        let id = group[0u64..colon].clone()
+        let rest = group[colon + 1u64..group.len].clone()
+        for span in rest.split(",") {
+            if span.len == 0u64 { continue }
+            let dash = span.find("-") ?? continue
+            let a = std.num.parse_u64(span[0u64..dash]) ?? continue
+            let b = std.num.parse_u64(span[dash + 1u64..span.len]) ?? continue
+            if b >= a { out.push((id.clone(), EmoteRange { start: a, end: b })) }
+        }
+    }
+    out
+}
+
+fn byte_at_char(text: str, chars: u64) -> u64 {
+    let i: u64 = 0u64
+    let count: u64 = 0u64
+    while i < text.len && count < chars {
+        i += 1u64
+        while i < text.len && (text.byte(i) & 0xc0u8) == 0x80u8 { i += 1u64 }
+        count += 1u64
+    }
+    i
+}
+
+/// Resolve Twitch's character-index emote ranges to byte ranges in the message text.
+pub fn emote_byte_ranges(text: str, tag: str) -> Vec<ByteRange> {
+    let parsed = parse_emotes_tag(tag)
+    let out: Vec<ByteRange> = []
+    for item in parsed {
+        let (id, r) = item
+        let id2 = id.clone()
+        let a = byte_at_char(text, r.start)
+        let b = byte_at_char(text, r.end + 1u64)
+        if b > a && b <= text.len && a < text.len {
+            out.push(ByteRange { id: id2, start: a, end: b })
+        }
+    }
+    // insertion sort by start offset
+    let i: u64 = 1u64
+    while i < out.len() {
+        let cur_id = out[i].id.clone()
+        let cur_start = out[i].start
+        let cur_end = out[i].end
+        let j: u64 = i
+        while j > 0u64 && out[j - 1u64].start > cur_start {
+            out[j].id = out[j - 1u64].id.clone()
+            out[j].start = out[j - 1u64].start
+            out[j].end = out[j - 1u64].end
+            j -= 1u64
+        }
+        out[j].id = cur_id
+        out[j].start = cur_start
+        out[j].end = cur_end
+        i += 1u64
+    }
+    out
+}
+
+fn push_words(text: str, from: u64, to: u64, mut out: Vec<Token>) {
+    let i: u64 = from
+    while i < to {
+        while i < to && (text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '\n') { i += 1u64 }
+        if i >= to { break }
+        let start = i
+        while i < to && !(text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '\n') { i += 1u64 }
+        out.push(Token { kind: TOK_WORD, text: text[start..i].clone(), id: "" })
+    }
+}
+
+/// Split a message body into Twitch emote ranges and whitespace-separated word tokens.
+pub fn tokenize_message(text: str, emote_tag: str) -> Vec<Token> {
+    let ranges = emote_byte_ranges(text, emote_tag)
+    let out: Vec<Token> = []
+    let at: u64 = 0u64
+    for r in ranges {
+        if r.start < at { continue }
+        if r.start > at { push_words(text, at, r.start, mut out) }
+        out.push(Token { kind: TOK_TWITCH_EMOTE, text: text[r.start..r.end].clone(), id: r.id.clone() })
+        at = r.end
+    }
+    if at < text.len { push_words(text, at, text.len, mut out) }
+    out
+}
+
+pub fn twitch_emote_url(id: str) -> str {
+    let s: str = "https://static-cdn.jtvnw.net/emoticons/v2/"
+    s.push(id)
+    s.push("/default/dark/2.0")
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Third-party emote providers
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct EmoteDef {
+    code: str
+    url: str
+}
+
+@derive(std.Json)
+struct BttvEmote {
+    id: str,
+    code: str,
+    imageType: str = "png",
+    animated: bool = false,
+}
+
+@derive(std.Json)
+struct BttvUser {
+    channelEmotes: Vec<BttvEmote> = [],
+    sharedEmotes: Vec<BttvEmote> = [],
+}
+
+fn bttv_defs(items: Vec<BttvEmote>) -> Vec<EmoteDef> {
+    let out: Vec<EmoteDef> = []
+    for e in items {
+        let ext = if e.animated || e.imageType == "gif" { "gif" } else { "png" }
+        let s: str = "https://cdn.betterttv.net/emote/"
+        s.push(e.id)
+        s.push("/2x.")
+        s.push(ext)
+        out.push(EmoteDef { code: e.code.clone(), url: s })
+    }
+    out
+}
+
+/// BTTV /cached/emotes/global response (a JSON array).
+pub fn parse_bttv_global(body: str) -> Vec<EmoteDef> {
+    let items = std.json.decode<Vec<BttvEmote>>(body) ?? return []
+    bttv_defs(items)
+}
+
+/// BTTV /cached/users/twitch/:id response.
+pub fn parse_bttv_channel(body: str) -> Vec<EmoteDef> {
+    let resp = std.json.decode<BttvUser>(body) ?? return []
+    let all = resp.channelEmotes
+    for e in move resp.sharedEmotes { all.push(move e) }
+    bttv_defs(all)
+}
+
+@derive(std.Json)
+struct FfzEmote {
+    id: u64 = 0u64,
+    name: str,
+    urls: Map<str, str> = Map.new(),
+    animated: Option<Map<str, str>> = .None,
+}
+
+@derive(std.Json)
+struct FfzSet {
+    emoticons: Vec<FfzEmote> = [],
+}
+
+@derive(std.Json)
+struct FfzRoom {
+    sets: Map<str, FfzSet> = Map.new(),
+}
+
+@derive(std.Json)
+struct FfzGlobal {
+    default_sets: Vec<u64> = [],
+    sets: Map<str, FfzSet> = Map.new(),
+}
+
+fn ffz_pick_url(e: view FfzEmote) -> str {
+    if e.animated is .Some(anim) {
+        if anim.get_view("2") is .Some(u) { return u.to_owned() }
+        if anim.get_view("1") is .Some(u) { return u.to_owned() }
+    }
+    if e.urls.get_view("2") is .Some(u) { return u.to_owned() }
+    if e.urls.get_view("4") is .Some(u) { return u.to_owned() }
+    if e.urls.get_view("1") is .Some(u) { return u.to_owned() }
+    ""
+}
+
+fn ffz_collect(set: view FfzSet, mut out: Vec<EmoteDef>) {
+    for e in set.emoticons {
+        let url = ffz_pick_url(e)
+        if url.len > 0u64 { out.push(EmoteDef { code: e.name.clone(), url }) }
+    }
+}
+
+/// FFZ /v1/set/global response.
+pub fn parse_ffz_global(body: str) -> Vec<EmoteDef> {
+    let resp = std.json.decode<FfzGlobal>(body) ?? return []
+    let out: Vec<EmoteDef> = []
+    for id in resp.default_sets {
+        let key: str = ""
+        key.push_u64(id)
+        if resp.sets.get_view(key) is .Some(set) { ffz_collect(set, mut out) }
+    }
+    out
+}
+
+/// FFZ /v1/room/id/:id response.
+pub fn parse_ffz_channel(body: str) -> Vec<EmoteDef> {
+    let resp = std.json.decode<FfzRoom>(body) ?? return []
+    let out: Vec<EmoteDef> = []
+    for key in resp.sets.keys_view() {
+        if resp.sets.get_view(key) is .Some(set) { ffz_collect(set, mut out) }
+    }
+    out
+}
+
+@derive(std.Json)
+struct StvFile {
+    name: str,
+    format: str = "",
+    width: u32 = 0u32,
+    frame_count: u32 = 1u32,
+}
+
+@derive(std.Json)
+struct StvHost {
+    url: str,
+    files: Vec<StvFile> = [],
+}
+
+@derive(std.Json)
+struct StvData {
+    host: StvHost,
+    animated: bool = false,
+}
+
+@derive(std.Json)
+struct StvEmote {
+    id: str = "",
+    name: str,
+    data: StvData,
+}
+
+@derive(std.Json)
+struct StvSet {
+    emotes: Vec<StvEmote> = [],
+}
+
+@derive(std.Json)
+struct StvUser {
+    emote_set: Option<StvSet> = .None,
+}
+
+@derive(std.Json)
+struct StvGlobal {
+    emotes: Vec<StvEmote> = [],
+}
+
+fn stv_pick_file(files: Vec<StvFile>) -> str {
+    let animated = false
+    for f in files {
+        if f.frame_count > 1u32 { animated = true; break }
+    }
+    let want_fmt = if animated { "GIF" } else { "PNG" }
+    let best: str = ""
+    let best_score: i64 = -1i64
+    for f in files {
+        let fmt_ok = f.format == want_fmt
+        let fmt_alt = if animated { f.format == "GIF" } else { f.format == "WEBP" }
+        let score: i64 = if !fmt_ok && !fmt_alt {
+            0i64
+        } else if f.width == 64u32 {
+            if fmt_ok { 6i64 } else { 5i64 }
+        } else if f.width == 32u32 || f.width == 48u32 {
+            if fmt_ok { 4i64 } else { 3i64 }
+        } else if f.width == 96u32 {
+            2i64
+        } else {
+            1i64
+        }
+        if score > best_score {
+            best_score = score
+            best = f.name.clone()
+        }
+    }
+    let _ = animated
+    best
+}
+
+fn stv_defs(items: Vec<StvEmote>, mut out: Vec<EmoteDef>) {
+    for e in items {
+        let file = stv_pick_file(e.data.host.files)
+        if file.len == 0u64 { continue }
+        let s: str = "https:"
+        s.push(e.data.host.url)
+        s.push("/")
+        s.push(file)
+        out.push(EmoteDef { code: e.name.clone(), url: s })
+    }
+}
+
+/// 7TV /v3/users/twitch/:id response.
+pub fn parse_stv_channel(body: str) -> Vec<EmoteDef> {
+    let resp = std.json.decode<StvUser>(body) ?? return []
+    let out: Vec<EmoteDef> = []
+    if resp.emote_set is .Some(set) { stv_defs(set.emotes, mut out) }
+    out
+}
+
+/// 7TV /v3/emote-sets/global response.
+pub fn parse_stv_global(body: str) -> Vec<EmoteDef> {
+    let resp = std.json.decode<StvGlobal>(body) ?? return []
+    let out: Vec<EmoteDef> = []
+    stv_defs(resp.emotes, mut out)
+    out
+}
