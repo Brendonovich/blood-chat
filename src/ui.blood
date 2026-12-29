@@ -73,11 +73,6 @@ fn icon_spec(color: ui.Color) -> ui.IconSpec {
     ui.IconSpec { tint: .Color { color: color }, pt_size: 15.0 }
 }
 
-fn hairline<M>(mut v: ui.View<M>, key: str) {
-    let st = v.style(ui.Style { bg: .Some(col_border_muted()) })
-    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
-}
-
 fn inset_hairline<M>(mut v: ui.View<M>, key: str, inset: f32) {
     let st = v.style(ui.Style { bg: .Some(col_border_muted()) })
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut v =>
@@ -194,16 +189,11 @@ fn switch_ctl<M>(mut v: ui.View<M>, key: str, on: bool, move msg: M) {
 pub fn draw_main(_w: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
     let vw = v.vp().w
     let vh = v.vp().h
-    let top_h: f32 = 35.0
-    let comp_h: f32 = 46.0
     let root_st = v.style(ui.Style { bg: .Some(col_root()) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            // Native title strip: sits under the macOS traffic lights and keeps the tab bar full-width.
-            let title_st = v.style(ui.Style { pad: ui.Insets { left: 84.0, top: 0.0, right: 12.0, bottom: 0.0 } })
-            v.row("titlebar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, style: title_st }) { mut v =>
-                v.text("title", "Blood Chat", v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_faint()) }))
-            }
+            // Top-level 28 pt title strip: traffic lights on the left, tabs and compact actions inline.
+            draw_topbar(s, mut v)
             let body_st = v.style(ui.Style { pad: ui.Insets { left: 5.0, top: 0.0, right: 5.0, bottom: 5.0 } })
             v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: body_st }) { mut v =>
                 let panel_st = v.style(ui.Style {
@@ -213,9 +203,7 @@ pub fn draw_main(_w: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
                     clip_children: true,
                 })
                 v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panel_st }) { mut v =>
-                    draw_topbar(s, mut v)
-                    hairline(mut v, "topbar_rule")
-                    draw_panes(s, mut v, vw - 10.0, vh - 28.0 - 5.0 - top_h - comp_h)
+                    draw_panes(s, mut v, vw - 10.0)
                     draw_composer(s, mut v)
                 }
             }
@@ -235,8 +223,8 @@ pub fn draw_main(_w: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
 }
 
 fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
-    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 6.0, top: 0.0, right: 4.0, bottom: 0.0 } })
-    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 2.0, align: .Center, style: bar_st }) { mut v =>
+    let bar_st = v.style(ui.Style { bg: .Some(col_root()), pad: ui.Insets { left: 92.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 3.0, align: .Center, style: bar_st }) { mut v =>
         for i in 0..s.tabs.len() {
             let active = i == s.active_tab
             let tab = s.tabs[i]
@@ -249,7 +237,7 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
                 hover_border: .Some(col_border()),
             })
             let lbl = tab_label(tab)
-            v.row_ix(1000u64 + i, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 5.0, align: .Center, style: tab_st }) { mut v =>
+            v.row_ix(1000u64 + i, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 5.0, align: .Center, style: tab_st }) { mut v =>
                 v.on_click(.SelectTab { ix: i })
                 if active {
                     let mark_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 1.0 })
@@ -259,11 +247,11 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
                 if s.tabs.len() > 1u64 {
                     let close_st = v.style(ui.Style {
                         bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.014)),
-                        radius: 4.0,
+                        radius: 3.0,
                     })
                     v.col("tab_close", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: close_st }) { mut v =>
                         v.on_click(.CloseTab { ix: i })
-                        v.icon("ico", "xmark", ui.Size.new(8.0, 8.0), icon_spec(col_dim()))
+                        v.icon("ico", "xmark", ui.Size.new(7.0, 7.0), icon_spec(col_dim()))
                     }
                 }
             }
@@ -292,31 +280,16 @@ fn tab_label(t: TabState) -> str {
 // Panes and chat rows
 // ---------------------------------------------------------------------------
 
-fn draw_panes(s: AppState, mut v: ui.View<Msg>, main_w: f32, pane_h: f32) {
+fn draw_panes(s: AppState, mut v: ui.View<Msg>, main_w: f32) {
     let ti = active_tab_index(s)
     if ti >= s.tabs.len() { return }
     let tab = s.tabs[ti]
     let n = tab.panes.len()
     if n == 0u64 { return }
     let panes_st = v.style(ui.Style { bg: .Some(col_border_muted()) })
-    if main_w < 540.0 && n > 1u64 {
-        // Thin vertical window: stack panes instead of squeezing them side by side.
-        let ph = (pane_h - (n - 1u64).to_f32()) / n.to_f32()
-        v.col("panes", ui.Box { w: .Fill, h: .Fixed { pt: pane_h }, gap: 1.0, style: panes_st }) { mut v =>
-            for pi in 0..n {
-                let pane = tab.panes[pi]
-                let active = pi == tab.active
-                let pane_st = v.style(ui.Style { bg: .Some(col_bg()) })
-                v.col_ix(pi, ui.Box { w: .Fill, h: .Fixed { pt: ph }, gap: 0.0, style: pane_st }) { mut v =>
-                    v.on_click(.SelectPane { tab: ti, pane: pi })
-                    draw_pane_header(s, mut v, ti, pi, pane, active, n)
-                    draw_chat(s, mut v, pane, active, main_w)
-                }
-            }
-        }
-    } else {
-        let each_w = main_w / n.to_f32()
-        v.row("panes", ui.Box { w: .Fill, h: .Fixed { pt: pane_h }, gap: 1.0, style: panes_st }) { mut v =>
+    if n > 1u64 {
+        // Split panes stack vertically: full-width chat reads better in thin windows and stays fluid.
+        v.col("panes", ui.Box { w: .Fill, h: .Fill, gap: 1.0, style: panes_st }) { mut v =>
             for pi in 0..n {
                 let pane = tab.panes[pi]
                 let active = pi == tab.active
@@ -324,8 +297,18 @@ fn draw_panes(s: AppState, mut v: ui.View<Msg>, main_w: f32, pane_h: f32) {
                 v.col_ix(pi, ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
                     v.on_click(.SelectPane { tab: ti, pane: pi })
                     draw_pane_header(s, mut v, ti, pi, pane, active, n)
-                    draw_chat(s, mut v, pane, active, each_w)
+                    draw_chat(s, mut v, pane, active, main_w)
                 }
+            }
+        }
+    } else {
+        let pane = tab.panes[0u64]
+        let pane_st = v.style(ui.Style { bg: .Some(col_bg()) })
+        v.col("panes", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panes_st }) { mut v =>
+            v.col_ix(0u64, ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
+                v.on_click(.SelectPane { tab: ti, pane: 0u64 })
+                draw_pane_header(s, mut v, ti, 0u64, pane, true, n)
+                draw_chat(s, mut v, pane, true, main_w)
             }
         }
     }

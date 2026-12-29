@@ -29,7 +29,8 @@ Native Twitch chat client written in Blood (pre-alpha language; compiler pinned 
 - Modals must use the overlay + `center`/`middle` spacer layout from `kit.dialog`; focus ids are `root -> modal -> center -> middle -> card -> <field>`.
 - Avoid `std.text.push_byte` on untrusted bytes; use `std.bytes.Bytes` + `to_str` for IRC tag unescaping.
 - Chat rows are laid out by hand in `draw_message`: pieces → greedy wraps → `Seg` lines, with emote images at 26 pt. Keep row keys indexed (`col_ix` by message seq, `row_ix` by line, `col_ix` by segment).
-- No sidebar: channels are managed through the top `+` picker (join field + joined channels). The top 28 pt strip is reserved for macOS traffic lights; keep it clear in the layout.
+- No sidebar: channels are managed through the top `+` picker (join field + joined channels). Tabs live in the top-level 36 pt title strip inline with the macOS traffic lights; keep the left ~92 pt clear for the lights and don't put tabs inside the content panel.
 - Window default is 520×860 (thin portrait); modals use `card_w`/`card_h` to fit narrow windows and settings/emote/picker layouts have narrow-width branches.
+- Keep panes/chat on `Fill` sizing inside the panel (top bar and composer are fixed-height). Live window resize only relayouts the existing declaration; fixed viewport-derived heights make the window appear frozen while dragging.
 - Settings/layout JSON are written atomically; `account.json` is written with mode 0600. Keep it that way.
 - One `main` symbol per package: ad-hoc probes must use a sub-namespace (e.g. `namespace blood_chat.probe`) with `pub fn main()` and be run by full symbol (`blood run blood_chat.probe.main`).
