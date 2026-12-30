@@ -26,7 +26,7 @@ A native Twitch chat client written in [Blood](../../anomalyco/blood). **v0.1** 
 - Reply threads, Twitch-native polls/predictions/channel-point interactions, viewer lists, whispers, AutoMod, mod view/actions beyond what Twitch does with slash commands.
 - Audio highlight sounds (notifications use the system notification path).
 - Hover-to-pause (pause is a button; search results jump into paused panes).
-- Linux / Windows IRC: `libs/irc_tls/tls_stub.c` returns an error, so the app cannot join Twitch there yet. Providers/auth/image decoding are portable Blood and will work once a native TLS 1.2 shim (or Twitch TLS 1.3 support) exists.
+- Linux IRC: `libs/irc_tls/tls_stub.c` returns an error, so the app cannot join Twitch there yet. Windows uses Schannel TLS 1.2 (`libs/irc_tls/tls_win.c`); macOS uses SecureTransport. Release builds for macOS arm64 and Windows x64 are produced by `.github/workflows/release.yml`.
 - Plugins / extension runtime.
 - Channel browser: you add channels by login from the **+** picker (the default layout starts with `#xqc + #forsen`).
 
