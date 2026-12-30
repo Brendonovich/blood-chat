@@ -1491,42 +1491,6 @@ fn process_image_animations(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) 
     }
 }
 
-fn sync_windows_titlebar(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, WinChrome } {
-    if !s.windows_chrome { return }
-    if r.find_slot(AppWin.Main) is .Some(ix) {
-        let leased = r.take_slot(ix)
-        if move leased is .Some(lw) {
-            defer r.restore_slot(ix, move lw)
-            let host = lw.sh.host_handle()
-            if host != 0u64 {
-                let vw = lw.session.scene.vp().w
-                let widths: Vec<f32> = []
-                for i in 0..s.tabs.len() {
-                    let active = i == s.active_tab
-                    let face = if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
-                    widths.push(lw.sh.measure_text(tab_label(s, s.tabs[i]), 11.5f32, face, ""))
-                }
-                let rects = topbar_client_rects(s, vw, widths.view_of(), !(s.modal is Modal.None))
-                let _ = WinChrome.set_titlebar(host, TOPBAR_H, rects.view_of())
-            }
-        }
-    }
-    if s.user_window.open {
-        if r.find_slot(AppWin.User) is .Some(ix) {
-            let leased = r.take_slot(ix)
-            if move leased is .Some(lw) {
-                defer r.restore_slot(ix, move lw)
-                let host = lw.sh.host_handle()
-                if host != 0u64 {
-                    let vw = lw.session.scene.vp().w
-                    let rects = user_topbar_client_rects(s, vw)
-                    let _ = WinChrome.set_titlebar(host, TOPBAR_H, rects.view_of())
-                }
-            }
-        }
-    }
-}
-
 fn run_effects(mut s: AppState, ready: bool, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, MacChrome, WinChrome } {
     MacChrome.align_traffic_lights(18.0)
     sync_windows_titlebar(mut s, mut r)
@@ -1592,6 +1556,42 @@ fn run_effects(mut s: AppState, ready: bool, mut r: ui.app.Runner<AppWin, Msg>) 
                 s.pending_save = true
                 s.settings_msg = "Settings imported.".clone()
                 toast(mut s, "Settings imported".clone())
+            }
+        }
+    }
+}
+
+fn sync_windows_titlebar(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, WinChrome } {
+    if !s.windows_chrome { return }
+    if r.find_slot(AppWin.Main) is .Some(ix) {
+        let leased = r.take_slot(ix)
+        if move leased is .Some(lw) {
+            defer r.restore_slot(ix, move lw)
+            let host = lw.sh.host_handle()
+            if host != 0u64 {
+                let vw = lw.session.scene.vp().w
+                let widths: Vec<f32> = []
+                for i in 0..s.tabs.len() {
+                    let active = i == s.active_tab
+                    let face = if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+                    widths.push(lw.sh.measure_text(tab_label(s, s.tabs[i]), 11.5f32, face, ""))
+                }
+                let rects = topbar_client_rects(s, vw, widths.view_of(), !(s.modal is Modal.None))
+                let _ = WinChrome.set_titlebar(host, TOPBAR_H, rects.view_of())
+            }
+        }
+    }
+    if s.user_window.open {
+        if r.find_slot(AppWin.User) is .Some(ix) {
+            let leased = r.take_slot(ix)
+            if move leased is .Some(lw) {
+                defer r.restore_slot(ix, move lw)
+                let host = lw.sh.host_handle()
+                if host != 0u64 {
+                    let vw = lw.session.scene.vp().w
+                    let rects = user_topbar_client_rects(s, vw)
+                    let _ = WinChrome.set_titlebar(host, TOPBAR_H, rects.view_of())
+                }
             }
         }
     }
