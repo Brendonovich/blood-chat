@@ -43,17 +43,26 @@ put("model", parts("model", ("namespace", "@derive(std.Json, Eq, Show)\npub stru
 put("metadata", parts("core_state", ("namespace", "pub struct CoreChannel"),
                       ("fn retain_message", "fn ingest"), ("fn joined_contains", "fn init_core"))
     + "\n" + parts("core_update", ("fn merge_emotes", "fn account_snapshot")))
-put("util", parts("worker", ("pub const PROV_BTTV", "fn push_event"), ("fn is_quit", "fn drain_ui_cmds"),
-                  ("fn env_home", "fn append_log"), ("fn delay_clamped", "pub fn image_worker")))
-assets_src = parts("assets", ("const ASSET_SLOTS", "fn store_asset_bytes"), ("fn read_asset", None))
-assets_src = assets_src + "\n\n" + parts("persistence", ("fn write_private_bytes", "fn restore_daemon"))
-put("assets", assets_src)
+assets_text = source("assets")
+if "fn store_asset_bytes" in assets_text:
+    put("util", parts("worker", ("pub const PROV_BTTV", "fn push_event"), ("fn is_quit", "fn drain_ui_cmds"),
+                      ("fn env_home", "fn append_log"), ("fn delay_clamped", "pub fn image_worker")))
+    assets_src = parts("assets", ("const ASSET_SLOTS", "fn store_asset_bytes"), ("fn read_asset", None))
+    assets_src = assets_src + "\n\n" + parts("persistence", ("fn write_private_bytes", "fn restore_daemon"))
+    put("assets", assets_src)
+    common = parts("main", ("fn logs_dir", "fn load_settings"),
+                   ("fn write_text_atomic", "fn save_settings_and_layout"), ("fn toast", "fn fonts_dir"),
+                   ("fn refresh_settings_inputs", "fn run_effects"), ("fn sync_chat_panes", "fn sync_tooltip_window"))
+else:
+    put("util", parts("worker", ("pub const PROV_BTTV", "fn push_event"), ("fn is_quit", "fn drain_ui_cmds"),
+                      ("fn env_home", "/// Local"), ("fn delay_clamped", "pub fn image_worker")))
+    put("assets", parts("assets", ("const ASSET_SLOTS", "struct Download"), ("fn asset_path", "fn publish_assets"),
+                        ("fn read_asset", None)))
+    common = parts("main", ("fn write_text_atomic", "fn save_settings_and_layout"), ("fn toast", "fn fonts_dir"),
+                   ("fn refresh_settings_inputs", "fn run_effects"), ("fn sync_chat_panes", "fn sync_tooltip_window"))
 put("link", parts("desktop_link", ("fn reset_projection", "fn receive_desktop"), ("fn command_cost", "fn desktop_update")))
 put("client", parts("client", ("namespace", "fn spawn_daemon"), ("fn start_wire", "fn stop_daemon"),
                     ("fn receive_event", "fn client_session")))
-common = parts("main", ("fn logs_dir", "fn load_settings"),
-               ("fn write_text_atomic", "fn save_settings_and_layout"), ("fn toast", "fn fonts_dir"),
-               ("fn refresh_settings_inputs", "fn run_effects"), ("fn sync_chat_panes", "fn sync_tooltip_window"))
 # The headless viewport is authoritative. Never query the desktop AppKit window.
 common = common.replace("ui.WindowHost, MacChrome", "ui.WindowHost")
 common = common[:common.index("            // The host window")] + common[common.index("            let ti = active_tab_index(s)", common.index("fn sync_chat_panes")):]
