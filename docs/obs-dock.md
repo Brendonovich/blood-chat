@@ -101,11 +101,14 @@ membership. The first joined channel opens when there is no valid saved target.
 A global leave clears the pane if it was showing that channel, then falls back
 to the first joined channel. Drafts, unread, scroll, pause and textures are
 local and are discarded on hide/close. Clicking a chatter's name or an
-@mention opens the shared session profile (same `AppState.user_window` and
-`draw_user_window` as the desktop) in a floating OBS dock window: badges,
-message/channel/bits/highlight statistics, first/last seen, and the latest 200
-session messages. The profile is session-local and closes on disconnect. The
-dock does not deliver desktop notifications.
+@mention opens the shared Profile window (same `AppState.user_window` and
+`draw_user_window` as the desktop) in a floating OBS dock window: a top bar
+with close button, an info/statistics/actions pane, and a chat-history pane
+with the latest 200 session messages. Twitch profile fields and optional
+statistics come from Helix while signed in; unavailable stats are not shown.
+Actions are local block/unblock plus timeout/ban when the active account can
+moderate the channel. The profile is session-local and closes on disconnect.
+The dock does not deliver desktop notifications.
 
 ## Verification and limitations
 

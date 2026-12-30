@@ -284,6 +284,21 @@ fn handle_command(mut d: DaemonState, w: WorkerQueues, id: str, move cmd: Client
             let rules = ServerEvent.Rules { highlights: d.highlights.clone(), ignores: d.ignores.clone() }
             route(mut d, move rules)
         },
+        .UserProfile { login, channel } => {
+            let low = std.text.ascii_lower_str(std.text.trim(login))
+            let ch = normalize_channel(channel)
+            if low.len == 0u64 || low.len > 64u64 {
+                d.clients[i].inbox.push(.Error { command_id: 0, message: "Invalid user login" })
+                return
+            }
+            if d.active_login.len > 0u64 && d.account_token.len > 0u64 {
+                w.auth_q.with_mutex { mut q => q.push(.UserProfile {
+                    login: low.clone(), channel: ch.clone(), token: d.account_token.clone(), client_id: d.account_client_id.clone(),
+                }) }
+            } else {
+                d.clients[i].inbox.push(.UserProfile { login: low, channel: ch, profile: .None })
+            }
+        },
         .RequestImage { key } => {
             for asset in d.assets {
                 if asset.key == key {

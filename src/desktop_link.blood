@@ -23,6 +23,11 @@ fn reset_projection(mut s: AppState) {
     s.user_colors = Map.new<str, u32>()
     s.failed_images = Set.new<str>()
     s.pending_images = Set.new<str>()
+    s.requested_images = Set.new<str>()
+    s.preloading_images = Set.new<str>()
+    s.preload_signature = ""
+    s.preload_queue = []
+    s.preload_pos = 0u64
     s.pending_uploads = []
     s.resyncing = Set.new<str>()
     s.search_results = []
@@ -100,6 +105,7 @@ fn command_cost(cmd: ClientCommand) -> u64 {
         .Subscribe { channels } => { for ch in channels { size += ch.len + 1 } },
         .Watch { channel } | .Unwatch { channel } | .Join { channel } | .Leave { channel } | .History { channel, .. } => size = channel.len,
         .SignOut { login } | .SelectAccount { login } => size = login.len,
+        .UserProfile { login, channel } => size = login.len + channel.len,
         _ => (),
     }
     256 + 6 * size

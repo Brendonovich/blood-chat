@@ -57,7 +57,7 @@ fn dock_session(fd: std.os.Fd, dir: str, cfg: str, p: Pipe) needs { std.sys.Net,
         if !flush_wire(mut io, fd, now) || !read_wire(mut io, fd, now) { return }
         for _i in 0..64u64 {
             let line = next_record(mut io, now) ?? break
-            if !receive_event(mut io, line, dir, p.box) { return }
+            if !receive_event(mut io, line, dir, p.box, p.quit) { return }
         }
         sleep_ms(10)
     }

@@ -531,6 +531,40 @@ struct HelixEmotesResp {
     data: Vec<HelixEmoteData> = [],
 }
 
+@derive(std.Json)
+struct HelixUserData {
+    id: str = "",
+    login: str = "",
+    display_name: str = "",
+    broadcaster_type: str = "",
+    description: str = "",
+    profile_image_url: str = "",
+    view_count: u64 = 0u64,
+    created_at: str = "",
+}
+
+@derive(std.Json)
+struct HelixUsersResp {
+    data: Vec<HelixUserData> = [],
+}
+
+/// Parse a Helix /users response for one login. Statistics are optional: only fields Twitch
+/// actually returned are populated, so clients hide unavailable stats.
+pub fn parse_helix_user(body: str) -> Option<UserProfile> {
+    let resp = std.json.decode<HelixUsersResp>(body) ?? return .None
+    for u in resp.data {
+        if u.id.len == 0u64 && u.login.len == 0u64 { continue }
+        let views: Option<u64> = if u.view_count > 0u64 { .Some(u.view_count) } else { .None }
+        let stats = UserStats { followers: .None, total_chats: .None, views }
+        let display = if u.display_name.len > 0u64 { u.display_name } else { u.login.clone() }
+        return .Some(UserProfile {
+            id: u.id.clone(), login: u.login.clone(), display, description: u.description.clone(),
+            broadcaster_type: u.broadcaster_type.clone(), created_at: u.created_at.clone(), stats,
+        })
+    }
+    .None
+}
+
 /// Parse a Helix /chat/emotes or /chat/emotes/global response into emote definitions.
 pub fn parse_helix_emotes(body: str) -> Vec<EmoteDef> {
     let resp = std.json.decode<HelixEmotesResp>(body) ?? return []

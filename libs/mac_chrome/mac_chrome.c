@@ -5,6 +5,7 @@
 #include <objc/runtime.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 
 typedef unsigned long bc_uintptr;
 typedef long bc_intptr;
@@ -268,21 +269,20 @@ static bool bc_is_panel(id win) {
     return false;
 }
 
-// Finds the primary titled chat window, skipping auxiliary NSPanels (such as the tooltip HUD).
+// Finds the chat window by the title declared in `shell`. Never use NSApp.mainWindow/keyWindow:
+// they return the profile window while it is focused, which would size the chat to that window.
 static id bc_find_main_window(id app) {
     if (!app) return nil;
-    id win = ((id (*)(id, SEL))objc_msgSend)(app, bc_sel("mainWindow"));
-    if (win && !bc_is_panel(win)) return win;
-    win = ((id (*)(id, SEL))objc_msgSend)(app, bc_sel("keyWindow"));
-    if (win && !bc_is_panel(win)) return win;
     id windows = ((id (*)(id, SEL))objc_msgSend)(app, bc_sel("windows"));
     if (!windows) return nil;
     bc_uintptr count = ((bc_uintptr (*)(id, SEL))objc_msgSend)(windows, bc_sel("count"));
     for (bc_uintptr i = 0u; i < count; i++) {
         id cand = ((id (*)(id, SEL, bc_uintptr))objc_msgSend)(windows, bc_sel("objectAtIndex:"), i);
         if (!cand || bc_is_panel(cand)) continue;
-        unsigned long mask = ((unsigned long (*)(id, SEL))objc_msgSend)(cand, bc_sel("styleMask"));
-        if ((mask & 1u) != 0u) return cand;
+        id title = ((id (*)(id, SEL))objc_msgSend)(cand, bc_sel("title"));
+        if (!title) continue;
+        const char *name = ((const char *(*)(id, SEL))objc_msgSend)(title, bc_sel("UTF8String"));
+        if (name && strcmp(name, "Blood Chat") == 0) return cand;
     }
     return nil;
 }
@@ -356,7 +356,7 @@ float bc_mac_window_top_left_y(void) {
 
 // Main-window hover state for the floating tooltip HUD:
 //   0 = window missing, hidden, minimized, or on another Space (hide immediately)
-//   1 = window visible on the active Space and pointer is inside it (uncovered when inactive)
+//   1 = window visible on the active Space and pointer is inside it, uncovered
 //   2 = window visible on the active Space, but pointer is outside it or covered (animate out)
 uint32_t bc_mac_window_hover_ok(void) {
     id app = bc_shared_app();
@@ -370,15 +370,12 @@ uint32_t bc_mac_window_hover_ok(void) {
     CGPoint mouse = ((CGPoint (*)(id, SEL))objc_msgSend)(ev_cls, bc_sel("mouseLocation"));
     CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(win, bc_sel("frame"));
     if (!CGRectContainsPoint(frame, mouse)) return 2u;
-    bool active = ((bool (*)(id, SEL))objc_msgSend)(app, bc_sel("isActive"));
-    if (!active) {
-        id win_cls = (id)objc_getClass("NSWindow");
-        if (!win_cls) return 2u;
-        bc_intptr top_num = ((bc_intptr (*)(id, SEL, CGPoint, bc_intptr))objc_msgSend)(
-            win_cls, bc_sel("windowNumberAtPoint:belowWindowWithWindowNumber:"), mouse, (bc_intptr)0);
-        bc_intptr win_num = ((bc_intptr (*)(id, SEL))objc_msgSend)(win, bc_sel("windowNumber"));
-        if (top_num != win_num) return 2u;
-    }
+    id win_cls = (id)objc_getClass("NSWindow");
+    if (!win_cls) return 2u;
+    bc_intptr top_num = ((bc_intptr (*)(id, SEL, CGPoint, bc_intptr))objc_msgSend)(
+        win_cls, bc_sel("windowNumberAtPoint:belowWindowWithWindowNumber:"), mouse, (bc_intptr)0);
+    bc_intptr win_num = ((bc_intptr (*)(id, SEL))objc_msgSend)(win, bc_sel("windowNumber"));
+    if (top_num != win_num) return 2u;
     return 1u;
 }
 

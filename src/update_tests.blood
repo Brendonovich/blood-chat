@@ -162,6 +162,38 @@ test "update opens and closes the session user window" {
     release_workers(move w)
 }
 
+test "update user actions block locally and gate moderation on channel permission" {
+    let (d, s) = ut_state(true)
+    let w = worker_queues()
+    let m = ut_msg("xqc", "bob", "hello")
+    project_message(mut s, move m)
+    open_user_window(mut s, "bob", "xqc")
+    s.outbox = []
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .UserAction { action: USER_ACTION_BLOCK }, mut cmds)
+    assert is_user_blocked(s, "bob") && s.pending_save
+    assert s.outbox.len() == 1u64 && s.outbox[0u64] is .SetRules { .. }
+    s.outbox = []
+    let cmds2 = ui.Cmds.new<Msg>()
+    update(mut s, .UserAction { action: USER_ACTION_BLOCK }, mut cmds2)
+    assert !is_user_blocked(s, "bob")
+    s.outbox = []
+    // Signed in as ada with no mod badge in xqc: moderation actions are refused locally.
+    let cmds3 = ui.Cmds.new<Msg>()
+    update(mut s, .UserAction { action: USER_ACTION_TIMEOUT }, mut cmds3)
+    assert s.outbox.len() == 0u64
+    // Broadcaster channel login has mod permission; timeout goes through the normal send queue.
+    s.active_login = "xqc".clone()
+    let cmds4 = ui.Cmds.new<Msg>()
+    update(mut s, .UserAction { action: USER_ACTION_TIMEOUT }, mut cmds4)
+    assert s.outbox.len() == 1u64 && s.outbox[0u64] is .Send { channel: "xqc", expected_login: "xqc", text: "/timeout bob 600", .. }
+    s.outbox = []
+    let cmds5 = ui.Cmds.new<Msg>()
+    update(mut s, .UserAction { action: USER_ACTION_BAN }, mut cmds5)
+    assert s.outbox.len() == 1u64 && s.outbox[0u64] is .Send { channel: "xqc", expected_login: "xqc", text: "/ban bob", .. }
+    release_workers(move w)
+}
+
 test "update splits, tabs, picker, completion and search jump" {
     let (d, s) = ut_state(false)
     let _dropped = s.tabs[0u64].panes.remove(1u64)?
@@ -473,3 +505,50 @@ test "update requests older history once the loaded window is at the top" {
     request_older_history(mut s)
     assert s.outbox.len() == 1u64
 }
+
+test "update preloads available chat emotes and skips other channels sub emotes" {
+    let (_, s) = ut_state(false)
+    s.tabs = [TabState { panes: [PaneState { channel: "forsen".clone() }], active: 0u64 }]
+    s.active_tab = 0u64
+    let ce = ChannelEmotes {}
+    ce.twitch.insert("forsenSub".clone(), EmoteDef { code: "forsenSub".clone(), url: "https://cdn/forsen-sub".clone() })
+    ce.bttv.insert("forsenBttv".clone(), EmoteDef { code: "forsenBttv".clone(), url: "https://cdn/forsen-bttv".clone() })
+    ce.ffz.insert("forsenFfz".clone(), EmoteDef { code: "forsenFfz".clone(), url: "https://cdn/forsen-ffz".clone() })
+    ce.stv.insert("forsenStv".clone(), EmoteDef { code: "forsenStv".clone(), url: "https://cdn/forsen-stv".clone() })
+    s.meta.emotes_channel.insert("forsen".clone(), move ce)
+    let other = ChannelEmotes {}
+    other.twitch.insert("otherSub".clone(), EmoteDef { code: "otherSub".clone(), url: "https://cdn/other-sub".clone() })
+    s.meta.emotes_channel.insert("other".clone(), move other)
+    s.meta.emotes_global_twitch.insert("Kappa".clone(), EmoteDef { code: "Kappa".clone(), url: "https://cdn/global-twitch".clone() })
+    s.meta.emotes_global_bttv.insert("GlobalBttv".clone(), EmoteDef { code: "GlobalBttv".clone(), url: "https://cdn/global-bttv".clone() })
+    s.meta.emotes_global_ffz.insert("GlobalFfz".clone(), EmoteDef { code: "GlobalFfz".clone(), url: "https://cdn/global-ffz".clone() })
+    s.meta.emotes_global_stv.insert("GlobalStv".clone(), EmoteDef { code: "GlobalStv".clone(), url: "https://cdn/global-stv".clone() })
+    s.outbox = []
+    refresh_preload_queue(mut s)
+    assert s.preload_queue.len() == 8u64
+    for url in s.preload_queue {
+        assert url != "https://cdn/other-sub"
+    }
+    // Visible requests get priority; with none pending, preloads fill the bounded in-flight slots.
+    request_needed_images(mut s)
+    assert s.outbox.len() == PRELOAD_MAX_INFLIGHT && s.preloading_images.len() == PRELOAD_MAX_INFLIGHT
+    let first = ""
+    if s.outbox[0u64] is .RequestImage { key } { first = key.clone() }
+    assert first.len > 0u64
+    s.outbox = []
+    project_event(mut s, .ImageFailed { key: first.clone() })
+    assert !s.preloading_images.contains(first)
+    request_needed_images(mut s)
+    assert s.outbox.len() == 1u64 && s.preloading_images.len() == PRELOAD_MAX_INFLIGHT
+    // Provider toggles drop that provider's emotes on the next queue rebuild.
+    s.requested_images = Set.new<str>()
+    s.preloading_images = Set.new<str>()
+    s.pending_images = Set.new<str>()
+    s.settings.provider_bttv = false
+    s.meta.revision += 1u64
+    refresh_preload_queue(mut s)
+    for url in s.preload_queue {
+        assert url != "https://cdn/forsen-bttv" && url != "https://cdn/global-bttv"
+    }
+}
+

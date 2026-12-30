@@ -156,6 +156,33 @@ test "state user window aggregates session activity and tracks live messages" {
     assert !s.user_window.open && s.user_window.messages.len() == 0u64
 }
 
+test "state user profile features only expose available remote stats and mod actions" {
+    let s = test_state()
+    let m = test_msg("forsen", "bob", "hello")
+    fixture_message(mut s, "forsen", move m)
+    open_user_window(mut s, "bob", "forsen")
+    assert s.outbox.len() == 1u64 && s.outbox[0u64] is .UserProfile { login: "bob", channel: "forsen" }
+    project_event(mut s, .UserProfile { login: "bob".clone(), channel: "forsen".clone(), profile: .Some(UserProfile {
+        id: "42".clone(), login: "bob".clone(), display: "Bob".clone(), description: "bio".clone(),
+        broadcaster_type: "affiliate".clone(), created_at: "2015-01-02T03:04:05Z".clone(),
+        stats: UserStats { followers: .None, total_chats: .None, views: .Some(123u64) },
+    }) })
+    assert s.user_window.display == "Bob" && s.user_window.remote_description == "bio"
+    assert s.user_window.stat_followers is .None && s.user_window.stat_views == .Some(123u64)
+    assert !is_user_blocked(s, "bob")
+    s.settings.ignores = ["bob".clone()]
+    assert is_user_blocked(s, "bob")
+    // Broadcaster login is a moderator; another account without a mod badge is not.
+    assert !can_moderate_channel(s, "forsen")
+    s.active_login = "forsen".clone()
+    assert can_moderate_channel(s, "forsen")
+    s.active_login = "ada".clone()
+    let mine = test_msg("forsen", "ada", "mod here")
+    mine.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
+    fixture_message(mut s, "forsen", move mine)
+    assert can_moderate_channel(s, "forsen")
+}
+
 test "state opens channels in tabs and keeps drafts" {
     let s = test_state()
     composer_set(mut s, "xqc", "hello xqc draft")

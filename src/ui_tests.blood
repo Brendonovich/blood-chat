@@ -1020,7 +1020,7 @@ fn uit_draw_user(ctx: u64, mut v: ui.View<Msg>) {
     std.hot.with_box<UiFixture, ()>(ctx, |f| { draw_user_window(f.state, mut v) })
 }
 
-test "ui user window renders chatter statistics and session messages" {
+test "ui user window renders profile, remote statistics, actions and chat history" {
     let f0 = uit_fixture()
     let _ = add_channel(mut f0.state, "other")
     let a = uit_msg("bob", "hello from the session")
@@ -1035,17 +1035,46 @@ test "ui user window renders chatter statistics and session messages" {
     b.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
     fixture_message(mut f0.state, "other", move b)
     open_user_window(mut f0.state, "bob", "forsen")
+    f0.state.user_window.remote_description = "Bio line".clone()
+    f0.state.user_window.remote_created = "2015-01-02T03:04:05Z".clone()
+    f0.state.user_window.remote_type = "affiliate".clone()
+    f0.state.user_window.stat_followers = .Some(42u64)
+    f0.state.user_window.stat_total_chats = .Some(7u64)
+    f0.state.user_window.stat_views = .Some(1234u64)
     let ctx = std.hot.box_new<UiFixture>(move f0)
     let scene = ui.Scene.new<Msg>(420.0f32, 620.0f32)
     let shell = ui.FakeShell {}
     let _ = scene.step_outline_with(ctx, mut shell, ui.OutlineText {}, uit_draw_user)
+    assert uit_has_text(scene, "Profile")
+    assert uit_has_text(scene, "User info")
     assert uit_has_text(scene, "Bob")
     assert uit_has_text(scene, "@bob")
     assert uit_has_text(scene, "moderator")
-    assert uit_has_text(scene, "Session messages")
+    assert uit_has_text(scene, "Bio line")
+    assert uit_has_text(scene, "2015-01-02")
+    assert uit_has_text(scene, "Affiliate")
+    assert uit_has_text(scene, "Statistics")
+    assert uit_has_text(scene, "Followers")
+    assert uit_has_text(scene, "42")
+    assert uit_has_text(scene, "Total chats")
+    assert uit_has_text(scene, "7")
+    assert uit_has_text(scene, "Views")
+    assert uit_has_text(scene, "1234")
+    assert !uit_has_text(scene, "Highlights")
+    assert uit_has_text(scene, "Actions")
+    assert uit_has_text(scene, "Block")
+    assert !uit_has_text(scene, "Timeout 10m")
+    assert uit_has_text(scene, "Chat history")
     assert uit_has_text(scene, "hello from the session")
     assert uit_has_text(scene, "second line")
-    assert uit_has_text(scene, "25")
+    // Broadcaster/mod permissions expose moderation actions in the same pane.
+    let f = std.hot.box_take<UiFixture>(ctx)
+    f.state.active_login = "forsen".clone()
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+    let _ = scene.step_outline_with(ctx, mut shell, ui.OutlineText {}, uit_draw_user)
+    assert uit_has_text(scene, "Timeout 10m")
+    assert uit_has_text(scene, "Ban")
     std.hot.box_drop<UiFixture>(ctx)
 }
 

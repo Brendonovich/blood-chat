@@ -156,6 +156,10 @@ pub struct EmoteImage {
 
 /// Texture slots are capped at 256 by the UI GPU layer.
 pub const MAX_EMOTE_IMAGES: u64 = 256u64
+/// Preloaded emotes keep decoded pixels on the CPU past the texture cap; bound that cache.
+pub const MAX_DECODED_IMAGE_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+/// Background emote preloads allowed in flight so visible chat images keep the fetchers free.
+pub const PRELOAD_MAX_INFLIGHT: u64 = 4u64
 
 pub struct SearchHit {
     channel: str
@@ -217,6 +221,16 @@ pub struct UserWindow {
     channels: Vec<str> = []
     truncated: bool = false
     badges: Vec<Badge> = []
+    // Twitch profile fields fetched through Helix while signed in. Empty strings/None mean
+    // we did not have access; the UI only renders sections for available data.
+    remote_id: str = ""
+    remote_display: str = ""
+    remote_description: str = ""
+    remote_type: str = ""
+    remote_created: str = ""
+    stat_followers: Option<u64> = .None
+    stat_total_chats: Option<u64> = .None
+    stat_views: Option<u64> = .None
 }
 
 pub struct AppState {
@@ -225,6 +239,14 @@ pub struct AppState {
     watched: Vec<str> = []
     resyncing: Set<str> = Set.new()
     pending_images: Set<str> = Set.new()
+    // URLs already requested once, so background preloading does not loop on evicted images.
+    requested_images: Set<str> = Set.new()
+    // Background emote preload requests awaiting their Image/ImageFailed event.
+    preloading_images: Set<str> = Set.new()
+    // Emote URLs available in the active chats, built from metadata/provider/active-tab changes.
+    preload_signature: str = ""
+    preload_queue: Vec<str> = []
+    preload_pos: u64 = 0u64
     next_command_id: u64 = 1
     pending_send_id: u64 = 0
     pending_send_channel: str = ""
@@ -282,6 +304,7 @@ pub struct AppState {
     meta: ChatMetadata = ChatMetadata {}
     // Uploaded image cache keyed by URL.
     images: Map<str, EmoteImage> = Map.new()
+    gpu_image_count: u64 = 0u64
     failed_images: Set<str> = Set.new()
     visible_images: Vec<str> = []
     pending_uploads: Vec<PendingImage> = []
@@ -297,6 +320,8 @@ pub struct AppState {
     // When true, the desktop renders hover cards in a dedicated OverlayHud window so they can
     // extend past the main window's edges; the OBS dock and headless UI tests leave this false.
     hover_external: bool = false
+    // Desktop windows share the macOS traffic-light title strip; the OBS dock has its own chrome.
+    desktop_chrome: bool = false
     tooltip_win: TooltipWin = TooltipWin {}
     // Highlight flash for a revealed message (reply jump target).
     flash_channel: str = ""
@@ -582,14 +607,47 @@ pub fn open_user_window(mut s: AppState, raw_login: str, channel: str) {
     let login = std.text.ascii_lower_str(stripped)
     if login.len == 0u64 || login.len > 64u64 { return }
     let source = normalize_channel(channel)
-    s.user_window = UserWindow { open: true, login: login.clone(), source_channel: source }
+    s.user_window = UserWindow { open: true, login: login.clone(), source_channel: source.clone() }
     s.user_revision += 1u64
     rebuild_user_window(mut s)
+    if s.active_login.len > 0u64 {
+        s.outbox.push(.UserProfile { login: login.clone(), channel: source })
+    }
 }
 
 pub fn close_user_window(mut s: AppState) {
     if s.user_window.open { s.user_revision += 1u64 }
     s.user_window = UserWindow {}
+}
+
+/// True when the active account can moderate `channel`: the broadcaster or an account whose
+/// message badges in that channel include moderator/broadcaster. Twitch does not expose a mod
+/// list without extra OAuth scopes, so this uses the badges already seen in chat.
+pub fn can_moderate_channel(s: AppState, channel: str) -> bool {
+    if !is_signed_in(s) { return false }
+    let ch = normalize_channel(channel)
+    let me = std.text.ascii_lower_str(s.active_login.clone())
+    if ch.len == 0u64 || me.len == 0u64 { return false }
+    if ch == me { return true }
+    if s.channels.get_view(ch) is .Some(cs) {
+        for i in 0..cs.messages.len() {
+            let m = cs.messages[i]
+            if m.author.len == 0u64 || std.text.ascii_lower_str(m.author.clone()) != me { continue }
+            for b in m.badges {
+                if b.name == "moderator" || b.name == "broadcaster" || b.name == "lead_moderator" { return true }
+            }
+        }
+    }
+    false
+}
+
+pub fn is_user_blocked(s: AppState, login: str) -> bool {
+    let low = std.text.ascii_lower_str(login.clone())
+    if low.len == 0u64 { return false }
+    for ig in s.settings.ignores {
+        if std.text.ascii_lower_str(ig.clone()) == low { return true }
+    }
+    false
 }
 
 fn push_user_message(mut uw: UserWindow, move item: UserMessage) {
@@ -635,6 +693,16 @@ pub fn rebuild_user_window(mut s: AppState) {
     let login = s.user_window.login.clone()
     let source = s.user_window.source_channel.clone()
     let uw = UserWindow { open: true, login: login.clone(), source_channel: source }
+    if s.user_window.login == login {
+        uw.remote_id = s.user_window.remote_id.clone()
+        uw.remote_display = s.user_window.remote_display.clone()
+        uw.remote_description = s.user_window.remote_description.clone()
+        uw.remote_type = s.user_window.remote_type.clone()
+        uw.remote_created = s.user_window.remote_created.clone()
+        uw.stat_followers = s.user_window.stat_followers
+        uw.stat_total_chats = s.user_window.stat_total_chats
+        uw.stat_views = s.user_window.stat_views
+    }
     let keys = s.channels.keys_view().to_vec()
     for ch in keys {
         if s.channels.get_view(ch.clone()) is .Some(cs) {

@@ -20,6 +20,7 @@ test "protocol client commands round trip including explicit inbound secret" {
         .AuthStart { client_id: "public" }, .DeviceStart { client_id: "public" }, .AuthCancel,
         .SubmitToken { token: "secret-A", client_id: "public" },
         .SetRules { highlights: ["hi"], ignores: ["bot"] },
+        .UserProfile { login: "bob", channel: "one" },
         .RequestImage { key: "https://cdn/emote" }, .Ping, .Stop, .Close,
     ]
     for cmd in commands {
@@ -35,6 +36,10 @@ test "protocol every server event round trips without private account fields" {
     msg.badges = [Badge { name: "mod", version: "1" }]
     let events: Vec<ServerEvent> = [
         .Pong, .Rules { highlights: ["hi"], ignores: [] }, .Asset { key: "url", serial: 1, size: 42 },
+        .UserProfile { login: "bob", channel: "one", profile: .Some(UserProfile {
+            id: "42", login: "bob", display: "Bob", description: "", broadcaster_type: "affiliate",
+            created_at: "2015-01-02T03:04:05Z", stats: UserStats { followers: .Some(3), total_chats: .None, views: .Some(9) },
+        }) },
         .Welcome { version: PROTOCOL_VERSION }, .ChannelsChanged { joined: ["one"] },
         .SnapshotBegin { channel: "one" },
         .ChannelState { channel: "one", room_id: "123", live: true, display: "One", history: [msg.clone()], has_older: true },

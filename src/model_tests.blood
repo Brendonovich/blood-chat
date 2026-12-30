@@ -190,6 +190,17 @@ test "model parses twitch display names" {
     assert parse_display_name("not json") == ""
 }
 
+test "model parses helix user profile with optional stats" {
+    let p = parse_helix_user(r#"{"data":[{"id":"42","login":"bob","display_name":"Bob","type":"","broadcaster_type":"affiliate","description":"hi there","profile_image_url":"https://cdn/p.png","view_count":123,"created_at":"2015-01-02T03:04:05Z"}]}"#) ?? return
+    assert p.id == "42" && p.login == "bob" && p.display == "Bob"
+    assert p.description == "hi there" && p.broadcaster_type == "affiliate"
+    assert p.created_at == "2015-01-02T03:04:05Z"
+    assert p.stats.followers is .None && p.stats.total_chats is .None && p.stats.views == .Some(123u64)
+    let no_views = parse_helix_user(r#"{"data":[{"id":"42","login":"bob","display_name":"Bob","view_count":0,"created_at":""}]}"#) ?? return
+    assert no_views.stats.views is .None
+    assert parse_helix_user(r#"{"data":[]}"#) is .None
+}
+
 test "model parses helix twitch emotes" {
     let emotes = parse_helix_emotes(r#"{"data":[{"id":"25","name":"Kappa","images":{"url_1x":"https://cdn/1","url_2x":"https://cdn/2","url_4x":"https://cdn/4"}},{"id":"304522131","name":"SquidPlant","images":{"url_1x":"https://cdn/1","url_2x":"https://cdn/2","url_4x":"https://cdn/4"}}]}"#)
     assert emotes.len() == 2u64

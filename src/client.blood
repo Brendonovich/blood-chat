@@ -89,7 +89,7 @@ fn stop_daemon() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.C
     2
 }
 
-fn receive_event(mut io: Wire, line: str, dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>) -> bool needs { std.sys.Fs } {
+fn receive_event(mut io: Wire, line: str, dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let ev = try { std.json.decode<ServerEvent>(line)? } catch { _ => return false }
     if !io.ready {
         if ev is .Error {
@@ -110,15 +110,19 @@ fn receive_event(mut io: Wire, line: str, dir: str, box: std.sync.Shared<std.syn
         move image
     } else { move ev }
     let ready = delivered is .SnapshotEnd { channel: "" }
-    box.with_mutex { mut m =>
-        if m.incoming_bytes + weight > MAX_PENDING || m.incoming.len() >= 4096 { false }
-        else {
-            m.incoming_bytes += weight
-            m.incoming.push(move delivered)
-            if ready { m.connected = true }
-            true
-        }
+    // Backpressure instead of dropping decoded images: the UI drains the mailbox on ticks.
+    while true {
+        if is_quit(quit) { return false }
+        let has_room = box.with_mutex { m => m.incoming_bytes + weight <= MAX_PENDING && m.incoming.len() < 4096 }
+        if has_room { break }
+        sleep_ms(5)
     }
+    box.with_mutex { mut m =>
+        m.incoming_bytes += weight
+        m.incoming.push(move delivered)
+        if ready { m.connected = true }
+    }
+    true
 }
 
 fn client_session(fd: std.os.Fd, dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) -> bool
@@ -143,7 +147,7 @@ fn client_session(fd: std.os.Fd, dir: str, box: std.sync.Shared<std.sync.Mutex<M
         let exhausted = false
         for _i in 0..128u64 {
             let line = next_record(mut io, now) ?? { exhausted = true; break }
-            if !receive_event(mut io, line, dir, box) { return false }
+            if !receive_event(mut io, line, dir, box, quit) { return false }
         }
         if !exhausted || io.rx.len() > 0u64 { sleep_ms(1) } else { sleep_ms(10) }
     }

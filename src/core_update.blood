@@ -108,6 +108,7 @@ fn reduce_worker(mut s: DaemonState, move ev: UiEvent) -> Option<ServerEvent> {
             merge_badges(mut s.meta, channel, badges.clone())
             .Some(.BadgeSet { channel, badges })
         },
+        .UserProfile { login, channel, profile } => .Some(.UserProfile { login, channel, profile }),
         .Live { channel, live, display } => {
             let _ = s.channels.modify(channel.clone(), |mut c| { c.live = live })
             if display.len > 0 { s.display_names.insert(std.text.ascii_lower_str(channel.clone()), display.clone()) }

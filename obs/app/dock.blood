@@ -133,7 +133,7 @@ fn submit_dock(mut d: Dock, p: Pipe) {
     let commands = std.mem.replace(mut d.state.outbox, Vec.new<ClientCommand>())
     if !d.ready { d.state.pending_images = Set.new<str>(); return }
     for cmd in move commands {
-        if cmd is .Join { .. } | .Leave { .. } | .Send { .. } | .Subscribe { .. } | .RequestImage { .. } | .History { .. } {
+        if cmd is .Join { .. } | .Leave { .. } | .Send { .. } | .Subscribe { .. } | .RequestImage { .. } | .History { .. } | .UserProfile { .. } {
             d.state.outbox.push(move cmd)
         }
     }
@@ -451,7 +451,7 @@ fn render(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i3
         }
         process_image_animations(mut d.state, mut d.runner)
     }
-    if d.state.pending_uploads.len() > 0 {
+    if d.state.pending_uploads.len() > 0 || needs_image_upload(d.state) {
         process_uploads(mut d.state, mut d.runner)
         d.dirty = true
     }

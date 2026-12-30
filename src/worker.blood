@@ -39,6 +39,7 @@ pub enum AuthCmd {
     BadgesChannel { channel: str, room_id: str, token: str, client_id: str }
     EmotesGlobal { token: str, client_id: str }
     EmotesChannel { channel: str, room_id: str, token: str, client_id: str }
+    UserProfile { login: str, channel: str, token: str, client_id: str }
     SignOut { login: str }
     Quit
 }
@@ -59,6 +60,7 @@ pub enum UiEvent {
     SystemLine { channel: str, text: str, time: str, accent: bool }
     EmoteSet { channel: str, provider: u8, scope: u8, emotes: Vec<EmoteDef> }
     BadgeSet { channel: str, badges: Vec<BadgeDef> }
+    UserProfile { login: str, channel: str, profile: Option<UserProfile> }
     Live { channel: str, live: bool, display: str }
     Downloaded { key: str, bytes: Vec<u8> }
     Image { key: str, w: u32, h: u32, frames: Vec<FrameData> }
@@ -1187,6 +1189,21 @@ pub fn auth_worker(auth_q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>, evt_q:
                         .Ok { text } => emit_emote_set(evt_q, channel.clone(), PROV_TWITCH, SCOPE_CHANNEL, parse_helix_emotes(text)),
                         .Unauthorized => helix_unauthorized(mut creds, auth, evt_q),
                         .Failed => (),
+                    }
+                },
+                .UserProfile { login, channel, token, client_id } => {
+                    let auth = helix_auth(creds, token.clone(), client_id.clone())
+                    let url: str = "https://api.twitch.tv/helix/users?login="
+                    url.push(percent_encode(login.clone()))
+                    match http_get_helix(url, auth.token.clone(), auth.client_id.clone()) {
+                        .Ok { text } => push_event(evt_q, .UserProfile {
+                            login: login.clone(), channel: channel.clone(), profile: parse_helix_user(text),
+                        }),
+                        .Unauthorized => {
+                            helix_unauthorized(mut creds, auth, evt_q)
+                            push_event(evt_q, .UserProfile { login: login.clone(), channel: channel.clone(), profile: .None })
+                        },
+                        .Failed => push_event(evt_q, .UserProfile { login: login.clone(), channel: channel.clone(), profile: .None }),
                     }
                 },
                 .DeviceStart { client_id } => {

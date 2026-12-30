@@ -133,6 +133,27 @@ fn project_event(mut s: AppState, move ev: ServerEvent) {
             }
         },
         .BadgeSet { channel, badges } => merge_badges(mut s.meta, channel, move badges),
+        .UserProfile { login, channel, profile } => {
+            let _ = channel
+            let key = std.text.ascii_lower_str(login.clone())
+            if s.user_window.open && s.user_window.login == key {
+                if profile is .Some(p) {
+                    s.user_window.remote_id = p.id.clone()
+                    s.user_window.remote_display = p.display.clone()
+                    s.user_window.remote_description = p.description.clone()
+                    s.user_window.remote_type = p.broadcaster_type.clone()
+                    s.user_window.remote_created = p.created_at.clone()
+                    s.user_window.stat_followers = p.stats.followers
+                    s.user_window.stat_total_chats = p.stats.total_chats
+                    s.user_window.stat_views = p.stats.views
+                    if p.display.len > 0u64 {
+                        s.user_window.display = p.display.clone()
+                        set_display_name(mut s, p.login.clone(), p.display)
+                    }
+                }
+                s.user_revision += 1u64
+            }
+        },
         .AccountsChanged { accounts, active, client_id, reset_badges, reset_emotes, validated } => {
             s.accounts = move accounts
             s.active_login = active
@@ -171,12 +192,14 @@ fn project_event(mut s: AppState, move ev: ServerEvent) {
         },
         .Image { key, w, h, frames } => {
             let _ = s.pending_images.remove(key.clone())
+            let _ = s.preloading_images.remove(key.clone())
             let pf: Vec<PendingFrame> = []
             for f in move frames { pf.push(PendingFrame { pixels: f.pixels, delay_ms: f.delay_ms }) }
             s.pending_uploads.push(PendingImage { key, w, h, frames: move pf })
         },
         .ImageFailed { key } => {
             let _ = s.pending_images.remove(key.clone())
+            let _ = s.preloading_images.remove(key.clone())
             let _ = s.failed_images.insert(key)
         },
         .AuthBrowser { url } => {

@@ -33,6 +33,14 @@ $oldProbe = 'tok == "__asm" || tok == "_asm" || tok == "asm" || tok == "__asm__"
 $newProbe = 'tok == "__blood_disable_asm_probe__"'
 if (-not $probeText.Contains($oldProbe)) { throw "Blood source probe patch target not found" }
 Set-Content -Path $external -Value $probeText.Replace($oldProbe, $newProbe) -NoNewline
+# Clang's own intrin.h (included by Windows SDK headers on MSVC targets) uses
+# GNU __asm__; skip appending -fno-gnu-inline-asm to external package C files.
+$compile = Join-Path $srcDir "compiler/emit/native/compile.blood"
+$compileText = Get-Content -Raw $compile
+$oldCompile = "if !external { return out }"
+$newCompile = "if external { return out }"
+if (-not $compileText.Contains($oldCompile)) { throw "Blood source compile patch target not found" }
+Set-Content -Path $compile -Value $compileText.Replace($oldCompile, $newCompile) -NoNewline
 $seed = Get-ChildItem -Path $seedDir -Recurse -Filter "blood.exe" | Select-Object -First 1
 if (-not $seed) { throw "blood.exe missing from seed archive" }
 Push-Location $srcDir

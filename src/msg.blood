@@ -9,6 +9,10 @@ pub const FIELD_JOIN: u8 = 5u8
 pub const FIELD_PICKER: u8 = 6u8
 pub const FIELD_FONT: u8 = 7u8
 
+pub const USER_ACTION_BLOCK: u8 = 0u8
+pub const USER_ACTION_TIMEOUT: u8 = 1u8
+pub const USER_ACTION_BAN: u8 = 2u8
+
 pub const SET_TIMESTAMPS: u8 = 0u8
 pub const SET_NOTIFICATIONS: u8 = 1u8
 pub const SET_TWITCH: u8 = 2u8
@@ -38,6 +42,7 @@ pub enum Msg {
     OpenEmotes { channel: str },
     OpenUser { login: str, channel: str },
     CloseUserWindow,
+    UserAction { action: u8 },
     CloseModal,
     ToggleTabMenu,
     CloseTabMenu,

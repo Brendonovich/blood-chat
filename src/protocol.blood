@@ -26,6 +26,7 @@ pub enum ClientCommand {
     // Sensitive, inbound only. Never log, persist or echo command payloads.
     SubmitToken { client_id: str, token: str }
     SetRules { highlights: Vec<str>, ignores: Vec<str> }
+    UserProfile { login: str, channel: str }
     RequestImage { key: str }
     Close
     Stop
@@ -39,6 +40,24 @@ pub struct FrameData {
 }
 
 @derive(std.Json)
+pub struct UserStats {
+    followers: Option<u64>
+    total_chats: Option<u64>
+    views: Option<u64>
+}
+
+@derive(std.Json)
+pub struct UserProfile {
+    id: str
+    login: str
+    display: str
+    description: str
+    broadcaster_type: str
+    created_at: str
+    stats: UserStats
+}
+
+@derive(std.Json)
 pub struct PublicAccount {
     login: str
 }
@@ -47,6 +66,7 @@ pub struct PublicAccount {
 pub enum ServerEvent {
     Pong
     Rules { highlights: Vec<str>, ignores: Vec<str> }
+    UserProfile { login: str, channel: str, profile: Option<UserProfile> }
     Asset { key: str, serial: u64, size: u64 }
     Welcome { version: u32 }
     ChannelsChanged { joined: Vec<str> }
