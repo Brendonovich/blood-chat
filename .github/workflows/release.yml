@@ -25,6 +25,14 @@ jobs:
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         run: ./scripts/bootstrap.sh
 
+      - name: Cache Blood build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-cache-macos-8575dd9ac-${{ github.sha }}
+          restore-keys: |
+            blood-cache-macos-8575dd9ac-
+
       - name: Install OBS Studio 32.0.4
         run: |
           mkdir -p "$RUNNER_TEMP/obs-mnt"
@@ -34,14 +42,30 @@ jobs:
           cp -R "$RUNNER_TEMP/obs-mnt/OBS.app" /Applications/OBS.app
           hdiutil detach "$RUNNER_TEMP/obs-mnt"
 
+      - name: Cache OBS Qt 6.8.3 SDK
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: .build/qt
+          key: obs-qt6-6.8.3-macos-universal
+
       - name: Install OBS Qt 6.8.3 SDK
+        if: steps.qt-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p .build/qt
           curl -fL --retry 3 -o .build/qt.tar.xz https://github.com/obsproject/obs-deps/releases/download/2025-08-23/macos-deps-qt6-2025-08-23-universal.tar.xz
           echo "990f11638b80a4509e14e8c315f6e4caa0861e37fcd3113a256fbff835ffca29  .build/qt.tar.xz" | shasum -a 256 -c -
           tar xf .build/qt.tar.xz -C .build/qt
 
+      - name: Cache pinned Blood source for OBS archive
+        id: blood-src-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/github.com/anomalyco/blood
+          key: blood-src-8575dd9ac
+
       - name: Fetch pinned Blood source for OBS archive
+        if: steps.blood-src-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$HOME/github.com/anomalyco/blood"
           git -C "$HOME/github.com/anomalyco/blood" init -q
@@ -81,6 +105,14 @@ jobs:
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         run: ./scripts/bootstrap-windows.ps1 -Dest "C:\blood-toolchain"
 
+      - name: Cache Blood build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/blood/cache
+          key: blood-cache-windows-8575dd9ac-${{ github.sha }}
+          restore-keys: |
+            blood-cache-windows-8575dd9ac-
+
       - name: Check
         run: |
           & "C:\blood-toolchain\blood.exe" check
@@ -113,7 +145,15 @@ jobs:
             if (-not $p.HasExited) { $p.Kill() }
           }
 
+      - name: Cache pinned Blood source for OBS archive
+        id: blood-src-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/github.com/anomalyco/blood
+          key: blood-src-8575dd9ac
+
       - name: Fetch pinned Blood source for OBS archive
+        if: steps.blood-src-cache.outputs.cache-hit != 'true'
         run: |
           $dir = "$HOME\github.com\anomalyco\blood"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
