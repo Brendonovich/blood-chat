@@ -1,6 +1,6 @@
 Package {
     name: "blood_chat"
-    version: "0.1.1"
+    version: "0.1.2"
     entry: "blood_chat.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     grants: [
