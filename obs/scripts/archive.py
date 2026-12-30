@@ -33,8 +33,8 @@ def copy_member(src, dst):
     # The compiler reads the whole directory, including nested source/native files.
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".build", ".git", ".blood", ".toolchain"))
     manifest = dst / "package.blood"
-    text = DEP.sub(localize, manifest.read_text())
-    manifest.write_text(text)
+    text = DEP.sub(localize, manifest.read_text(encoding="utf-8"))
+    manifest.write_text(text, encoding="utf-8")
     return text
 
 
@@ -52,7 +52,7 @@ def main():
     out = args.out.resolve()
     blood = Path(os.getenv("BLOOD", ROOT.parent / "blood-chat/.toolchain/bin/blood")).resolve()
     src = Path(os.getenv("BLOOD_SRC", ROOT.parent.parent / "anomalyco/blood")).resolve()
-    config = (workspace / "workspace.blood").read_text()
+    config = (workspace / "workspace.blood").read_text(encoding="utf-8")
     # Ignore line comments without treating the // inside URLs as comments.
     config = re.sub(r'"[^"\n]*"|//[^\n]*', lambda m: "" if m[0].startswith("//") else m[0], config)
     members = re.search(r'\bmembers:\s*\[([^\]]*)\]', config)
@@ -99,10 +99,10 @@ def main():
         sdk_root.mkdir()
         subprocess.run(["tar", "xf", archive, "-C", sdk_root], check=True)
         ui = sdk_root / "pkg/ui/package.blood"
-        ui.write_text(re.sub(r"(?m)^\s*frameworks:\s*\[[^\]]*\]", "", ui.read_text()))
+        ui.write_text(re.sub(r"(?m)^\s*frameworks:\s*\[[^\]]*\]", "", ui.read_text(encoding="utf-8")), encoding="utf-8")
         paths += ["_sdk/pkg/" + name.replace(".", "/") for name in sdk]
         config = config[:members.start()] + "members: " + json.dumps(paths) + config[members.end():]
-        (stage / "workspace.blood").write_text(config)
+        (stage / "workspace.blood").write_text(config, encoding="utf-8")
         if args.kind == "staticlib":
             out_name = "libdock.a"
         elif args.target.startswith("windows"):

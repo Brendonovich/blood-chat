@@ -16,7 +16,7 @@ shutil.copyfile(root / "libs/ipc/win.c", app / "win.c")
 
 
 def source(name):
-    return (root / "src" / (name + ".blood")).read_text()
+    return (root / "src" / (name + ".blood")).read_text(encoding="utf-8")
 
 
 def parts(name, *ranges):
@@ -33,7 +33,7 @@ def parts(name, *ranges):
 def put(name, text):
     if not text.startswith("namespace "):
         text = "namespace blood_chat\n\n" + text
-    (app / ("shared_" + name + ".blood")).write_text(text.rstrip() + "\n")
+    (app / ("shared_" + name + ".blood")).write_text(text.rstrip() + "\n", encoding="utf-8")
 
 
 for name in ["state", "msg", "emojis", "protocol", "projection", "ipc"]:
