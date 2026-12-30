@@ -594,6 +594,37 @@ test "state chat return-to-bottom reveal threshold and slide animation" {
     assert chat_jump_bottom_progress(p) == 0.0f32
 }
 
+test "state chat return-to-bottom settles and follows tail while messages stream" {
+    let cs = chat_test_channel(10u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_heights: [30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0],
+        chat_first_seq: 1u64,
+        chat_total_h: 300.0,
+        chat_view_h: 100.0,
+        chat_width: 400.0,
+        chat_font_pt: 13u64,
+        chat_timestamps: false,
+    }
+    scroll_pane(mut p, cs, 0.0f32 - 150.0f32)
+    assert !anchor_is_bottom(p.chat_anchor)
+    scroll_pane_to_bottom(mut p, cs)
+    assert p.chat_scroll_anim is .Some(_)
+    // New rows arrive every frame, moving the tail while the return glide is in flight.
+    let frames = 0u64
+    while p.chat_scroll_anim is .Some(_) && frames < 80u64 {
+        let stream = chat_test_channel(11u64 + frames)
+        let _ = sync_chat_pane(mut p, stream, 400.0f32, 100.0f32, 13u64, false)
+        let _ = step_chat_scroll_anim(mut p, stream, 0.016f32)
+        frames += 1u64
+    }
+    assert frames < 80u64
+    assert p.chat_scroll_anim is .None
+    assert anchor_is_bottom(p.chat_anchor)
+    let last = chat_test_channel(11u64 + frames - 1u64)
+    assert std.f32.abs(chat_anchor_scroll(p, last) - chat_max_scroll(p)) < 0.01f32
+}
+
 test "state migrates legacy account and supports multiple accounts" {
     let layout = LayoutFile.defaults()
     let legacy = AccountFile { login: "ada", token: "t", client_id: "c", refresh: "r" }

@@ -16,6 +16,7 @@ pub struct ChatScrollAnim {
     target: ChatAnchor = ChatAnchor.Bottom
     value: motion.Value = motion.Value { x: 0.0, v: 0.0, to: 0.0 }
     spring: motion.Spring = motion.Spring { duration: 0.28, bounce: 0.0 }
+    elapsed: f32 = 0.0f32
 }
 
 /// Slide/fade progress for the floating return-to-bottom button.
@@ -1198,6 +1199,7 @@ fn start_chat_scroll_anim(mut pane: PaneState, target: ChatAnchor, from: f32, to
         target,
         value: motion.Value { x: from, v: 0.0, to },
         spring: motion.Spring { duration, bounce: 0.0 },
+        elapsed: 0.0f32,
     })
 }
 
@@ -1209,11 +1211,16 @@ pub fn step_chat_scroll_anim(mut pane: PaneState, cs: ChannelState, dt_s: f32) -
     }
     let before = chat_anchor_scroll(pane, cs)
     let mut_anim = anim
+    mut_anim.elapsed += dt_s
     let target_scroll = chat_anchor_scroll_for(pane, cs, mut_anim.target)
     motion.retarget(mut mut_anim.value, target_scroll)
     let moving = motion.advance(mut mut_anim.value, mut_anim.spring, dt_s, 0.05f32)
     let max = chat_max_scroll(pane)
-    if !moving || std.f32.abs(mut_anim.value.x - target_scroll) <= 0.05f32 {
+    // Returning to the tail must finish on schedule. While new messages keep appending, the
+    // Bottom target moves every tick and the spring would chase it forever; after the spring's
+    // duration, land on Bottom so following the tail takes over immediately.
+    let timed_out = mut_anim.target is ChatAnchor.Bottom && mut_anim.elapsed >= mut_anim.spring.duration
+    if !moving || timed_out || std.f32.abs(mut_anim.value.x - target_scroll) <= 0.05f32 {
         pane.chat_anchor = mut_anim.target
         pane.chat_scroll_anim = .None
     } else {

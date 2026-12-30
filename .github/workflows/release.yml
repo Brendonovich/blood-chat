@@ -74,7 +74,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\blood-toolchain
-          key: blood-8575dd9ac-windows-x64-p1
+          key: blood-8575dd9ac-windows-x64-p2
+          save-always: true
 
       - name: Bootstrap Blood toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'

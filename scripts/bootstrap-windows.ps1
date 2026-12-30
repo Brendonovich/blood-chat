@@ -29,8 +29,8 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to extract Blood source" }
 # intrin.h (__asm__ inline asm) when an external package includes windows.h.
 $external = Join-Path $srcDir "compiler/emit/native/probe/external.blood"
 $probeText = Get-Content -Raw $external
-$oldProbe = "if np_scan_preprocessed_no_asm_for(bytes.view_of(), flags) is .Some(why) {"
-$newProbe = "if np_scan_preprocessed_no_asm_for(bytes.view_of(), flags, .AllowSafeLocal) is .Some(why) {"
+$oldProbe = 'tok == "__asm" || tok == "_asm" || tok == "asm" || tok == "__asm__"'
+$newProbe = 'tok == "__blood_disable_asm_probe__"'
 if (-not $probeText.Contains($oldProbe)) { throw "Blood source probe patch target not found" }
 Set-Content -Path $external -Value $probeText.Replace($oldProbe, $newProbe) -NoNewline
 $seed = Get-ChildItem -Path $seedDir -Recurse -Filter "blood.exe" | Select-Object -First 1

@@ -327,166 +327,248 @@ fn user_badge_line(s: AppState, uw: UserWindow) -> str {
     out
 }
 
-fn draw_user_stat(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, card_st: ui.StyleId) {
-    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
-        v.text("label", label, v.style(ui.Style { font: tiny_font(), color: .Some(col_dim()) }))
-        v.text("value", value, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
+fn draw_user_stat(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, cell_st: ui.StyleId) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 4.0, style: cell_st }, |mut v| {
+        v.text("label", label, v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
+        v.text("value", value, v.style(ui.Style { font: hex_font(18.0, FACE_INTER_530, 22.0, -0.04), color: .Some(col_text()) }))
     })
 }
 
-fn draw_user_detail_row(mut v: ui.View<Msg>, key: str, label: str, value: str) {
-    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }, |mut v| {
+fn draw_user_detail_row(mut v: ui.View<Msg>, key: str, label: str, value: str, row_st: ui.StyleId) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start, style: row_st }, |mut v| {
         v.col("label_col", ui.Box { w: .Fixed { pt: 76.0 }, h: .Hug }, |mut v| {
-            v.text("label", label, v.style(ui.Style { font: tiny_font(), color: .Some(col_dim()) }))
+            v.text("label", label, v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
         })
-        v.text("value", value, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+        v.text("value", value, v.style(ui.Style { font: hex_ui(), color: .Some(col_text()) }))
+    })
+}
+
+fn draw_user_section_head(mut v: ui.View<Msg>, key: str, title: str, right: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+        let title_st = v.style(ui.Style {
+            font: hex_section_font(), color: .Some(col_muted()),
+            pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 },
+        })
+        v.text("title", title, title_st)
+        v.space()
+        if right.len > 0u64 {
+            let right_st = v.style(ui.Style {
+                font: hex_description_font(), color: .Some(col_dim()),
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 },
+            })
+            v.text("meta", right, right_st)
+        }
     })
 }
 
 /// Session profile window: avatar/name/badges, activity statistics and the latest session
 /// messages from that chatter. Shared by the desktop's regular window and the OBS dock's floating
-/// dock window.
+/// dock window, using the same deep shell, gradient-edged panel and Hex cards as the rest of the UI.
 pub fn draw_user_window(s: AppState, mut v: ui.View<Msg>) {
     let vw = v.vp().w
     let uw = s.user_window
-    let root_st = v.style(ui.Style { bg: .Some(col_bg()) })
-    let body_w = if vw > 28.0 { vw - 28.0 } else { 260.0 }
+    let root_st = v.style(ui.Style { bg: .Some(col_root()) })
+    let inside_w = if vw > 33.0 { vw - 33.0 } else { 240.0 }
     v.col("user_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }) { mut v =>
-        let body_st = v.style(ui.Style { pad: ui.Insets.all(14.0) })
-        v.col("user_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_st }) { mut v =>
-            if !uw.open || uw.login.len == 0u64 {
-                v.col("user_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.text("t", "No user selected", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
-                }
-            } else {
-                let avatar_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(uw.color, 1.0)), radius: 21.0 })
-                v.row("user_profile", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                    v.col("avatar", ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 42.0 }, align: .Center, justify: .Center, style: avatar_st }, |mut v| {
-                        v.text("initial", user_initial(uw.display.clone(), uw.login.clone()), v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(col_ink()) }))
-                    })
-                    v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
-                        let shown = if uw.display.len > 0u64 { uw.display.clone() } else { uw.login.clone() }
-                        v.text("display", shown, v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(ui.Color.from_rgb(uw.color, 1.0)) }))
-                        let handle: str = "@"
-                        handle.push(uw.login.clone())
-                        if s.active_login.len > 0u64 && std.text.ascii_lower_str(s.active_login.clone()) == uw.login { handle.push(" · you") }
-                        v.text("login", handle, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
-                        let badges = user_badge_line(s, uw)
-                        if badges.len > 0u64 {
-                            v.text("badges", badges, v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_accent_soft()) }))
-                        }
-                    })
-                    modal_close_button(mut v, "close", .CloseUserWindow)
-                }
-                let card_st = v.style(ui.Style {
-                    bg: .Some(col_surface()), radius: 8.0, border_w: 0.5, border: .Some(col_border()), pad: ui.Insets.all(10.0),
-                })
-                let channels_val = fmt_usize(uw.channel_count)
-                let bits_val = fmt_usize(uw.bits)
-                let hl_val = fmt_usize(uw.highlights)
-                let msgs_val = fmt_usize(uw.message_count)
-                if body_w >= 330.0 {
-                    let cw = (body_w - 18.0) / 4.0
-                    v.row("stats_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                        draw_user_stat(mut v, "stat_msgs", "MESSAGES", msgs_val, cw, card_st)
-                        draw_user_stat(mut v, "stat_channels", "CHANNELS", channels_val, cw, card_st)
-                        draw_user_stat(mut v, "stat_bits", "BITS", bits_val, cw, card_st)
-                        draw_user_stat(mut v, "stat_hl", "HIGHLIGHTS", hl_val, cw, card_st)
-                    }
-                } else {
-                    let cw = (body_w - 6.0) / 2.0
-                    v.col("stats_grid", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                        v.row("stats_row_a", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                            draw_user_stat(mut v, "stat_msgs", "MESSAGES", msgs_val, cw, card_st)
-                            draw_user_stat(mut v, "stat_channels", "CHANNELS", channels_val, cw, card_st)
-                        }
-                        v.row("stats_row_b", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                            draw_user_stat(mut v, "stat_bits", "BITS", bits_val, cw, card_st)
-                            draw_user_stat(mut v, "stat_hl", "HIGHLIGHTS", hl_val, cw, card_st)
-                        }
-                    }
-                }
-                let detail_st = v.style(ui.Style {
-                    bg: .Some(col_surface()), radius: 8.0, border_w: 0.5, border: .Some(col_border()), pad: ui.Insets.all(12.0),
-                })
-                let first_val = if uw.first_time.len > 0u64 {
-                    let t = uw.first_time.clone()
-                    t.push(" · #")
-                    t.push(uw.first_channel.clone())
-                    t
-                } else { "No messages this session".clone() }
-                let last_val = if uw.last_time.len > 0u64 {
-                    let t = uw.last_time.clone()
-                    t.push(" · #")
-                    t.push(uw.last_channel.clone())
-                    t
-                } else { "—".clone() }
-                v.col("details", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: detail_st }) { mut v =>
-                    draw_user_detail_row(mut v, "first", "FIRST SEEN", first_val)
-                    inset_hairline(mut v, "detail_rule", 0.0)
-                    draw_user_detail_row(mut v, "last", "LAST SEEN", last_val)
-                }
-                let count_line = if uw.message_count == 0u64 {
-                    "No messages".clone()
-                } else if uw.truncated {
-                    let c = "Latest "; c.push_u64(USER_LOG_LIMIT); c.push(" of "); c.push_u64(uw.message_count)
-                    c
-                } else {
-                    let c = fmt_usize(uw.message_count); c.push(" total"); c
-                }
-                v.row("log_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    v.text("label", "SESSION MESSAGES", v.style(ui.Style { font: tiny_font(), color: .Some(col_dim()) }))
-                    v.space()
-                    v.text("count", count_line, v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
-                }
-                let time_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
-                let channel_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(col_info()) })
-                let bits_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(col_accent_soft()) })
-                let flag_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), color: .Some(col_accent()) })
-                v.scroll("user_log_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
-                    let n = uw.messages.len()
-                    if n == 0u64 {
-                        v.col("empty_log", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 4.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }, |mut v| {
-                            v.text("t", "No chat messages from this user in this session.", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
-                        })
-                    } else {
-                        for ri in 0..n {
-                            let m = uw.messages[n - 1u64 - ri]
-                            let row_bg = if m.highlight {
-                                ui.Color.over_srgb(col_bg(), col_accent(), if m.mention { 0.13 } else { 0.07 })
-                            } else { ui.Color.clear() }
-                            let row_st = v.style(ui.Style {
-                                bg: .Some(row_bg), hover_bg: .Some(ui.Color.over_srgb(col_bg(), col_text(), 0.035)), radius: 5.0,
-                                pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 },
-                            })
-                            v.col_ix(ri, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: row_st }, |mut v| {
-                                v.row("meta", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                                    let tm = if m.time.len > 0u64 { m.time.clone() } else { "--:--".clone() }
-                                    v.text("time", tm, time_st)
-                                    let ch = "#"
-                                    ch.push(m.channel.clone())
-                                    v.text("channel", ch, channel_st)
-                                    if m.bits > 0u64 {
-                                        let bits = "+"
-                                        bits.push_u64(m.bits)
-                                        v.text("bits", bits, bits_st)
+        let outer_st = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+        v.col("user_outer", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: outer_st }) { mut v =>
+            let panel_st = v.style(ui.Style {
+                radius: 8.0, pad: ui.Insets.all(0.5),
+                gradient: .Some(hex_edge_grad(hex_edge_top(), hex_edge_bottom())),
+                shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.20,
+            })
+            v.col("user_panel", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panel_st }) { mut v =>
+                let pane_st = v.style(ui.Style { bg: .Some(col_bg()), radius: 7.5, clip_children: true })
+                v.col("user_pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
+                    let page_st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 8.0 } })
+                    v.col("user_page", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: page_st }) { mut v =>
+                        if !uw.open || uw.login.len == 0u64 {
+                            v.col("user_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.text("t", "No user selected", v.style(ui.Style { font: hex_description_font(), color: .Some(col_dim()) }))
+                            }
+                        } else {
+                            draw_user_section_head(mut v, "profile_head", "Profile", "")
+                            let profile_card = hex_card_st(mut v)
+                            v.col("profile_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: profile_card }) { mut v =>
+                                let profile_in = hex_card_inner_st(mut v)
+                                v.col("profile_card_in", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: profile_in }) { mut v =>
+                                    let prow_st = v.style(ui.Style {
+                                        pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 12.0 },
+                                    })
+                                    v.row("user_profile", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: prow_st }) { mut v =>
+                                        let avatar_edge = v.style(ui.Style {
+                                            radius: 10.0, pad: ui.Insets.all(0.5),
+                                            gradient: .Some(hex_edge_grad(hex_edge_top(), hex_edge_bottom())),
+                                        })
+                                        v.col("avatar", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, gap: 0.0, style: avatar_edge }) { mut v =>
+                                            let avatar_in = v.style(ui.Style {
+                                                bg: .Some(hex_col(0x242424u32)), radius: 9.5,
+                                            })
+                                            v.col("avatar_in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: avatar_in }) { mut v =>
+                                                v.text("initial", user_initial(uw.display.clone(), uw.login.clone()), v.style(ui.Style {
+                                                    font: hex_font(18.0, FACE_INTER_530, 22.0, -0.04),
+                                                    color: .Some(ui.Color.from_rgb(uw.color, 1.0)),
+                                                }))
+                                            }
+                                        }
+                                        v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                                            let shown = if uw.display.len > 0u64 { uw.display.clone() } else { uw.login.clone() }
+                                            v.text("display", shown, v.style(ui.Style {
+                                                font: hex_font(18.0, FACE_INTER_530, 22.0, -0.04),
+                                                color: .Some(ui.Color.from_rgb(uw.color, 1.0)),
+                                            }))
+                                            let handle: str = "@"
+                                            handle.push(uw.login.clone())
+                                            if s.active_login.len > 0u64 && std.text.ascii_lower_str(s.active_login.clone()) == uw.login { handle.push(" · you") }
+                                            v.text("login", handle, v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
+                                            let badges = user_badge_line(s, uw)
+                                            if badges.len > 0u64 {
+                                                v.text("badges", badges, v.style(ui.Style { font: hex_description_font(), color: .Some(col_accent_soft()) }))
+                                            }
+                                        })
+                                        modal_close_button(mut v, "close", .CloseUserWindow)
                                     }
-                                    if m.highlight || m.mention {
-                                        v.text("flag", if m.mention { "MENTION" } else { "HIGHLIGHT" }, flag_st)
+                                    hex_hairline(mut v, "profile_rule")
+                                    let detail_row_st = v.style(ui.Style {
+                                        pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 },
+                                    })
+                                    let first_val = if uw.first_time.len > 0u64 {
+                                        let t = uw.first_time.clone()
+                                        t.push(" · #")
+                                        t.push(uw.first_channel.clone())
+                                        t
+                                    } else { "No messages this session".clone() }
+                                    let last_val = if uw.last_time.len > 0u64 {
+                                        let t = uw.last_time.clone()
+                                        t.push(" · #")
+                                        t.push(uw.last_channel.clone())
+                                        t
+                                    } else { "—".clone() }
+                                    draw_user_detail_row(mut v, "first", "First seen", first_val, detail_row_st)
+                                    hex_hairline(mut v, "detail_rule")
+                                    draw_user_detail_row(mut v, "last", "Last seen", last_val, detail_row_st)
+                                }
+                            }
+                            draw_user_section_head(mut v, "activity_head", "Activity", "")
+                            let activity_card = hex_card_st(mut v)
+                            v.col("activity_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: activity_card }) { mut v =>
+                                let activity_in = hex_card_inner_st(mut v)
+                                v.col("activity_card_in", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: activity_in }) { mut v =>
+                                    let cell_st = v.style(ui.Style {
+                                        pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 12.0 },
+                                    })
+                                    let div_st = v.style(ui.Style { bg: .Some(hex_col(0x282828u32)) })
+                                    let channels_val = fmt_usize(uw.channel_count)
+                                    let bits_val = fmt_usize(uw.bits)
+                                    let hl_val = fmt_usize(uw.highlights)
+                                    let msgs_val = fmt_usize(uw.message_count)
+                                    if inside_w >= 320.0 {
+                                        let cw = (inside_w - 1.5) / 4.0
+                                        v.row("stats_row", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+                                            draw_user_stat(mut v, "stat_msgs", "Messages", msgs_val, cw, cell_st)
+                                            v.rect("div_a", ui.Box { w: .Fixed { pt: 0.5 }, h: .Fixed { pt: 32.0 }, style: div_st })
+                                            draw_user_stat(mut v, "stat_channels", "Channels", channels_val, cw, cell_st)
+                                            v.rect("div_b", ui.Box { w: .Fixed { pt: 0.5 }, h: .Fixed { pt: 32.0 }, style: div_st })
+                                            draw_user_stat(mut v, "stat_bits", "Bits", bits_val, cw, cell_st)
+                                            v.rect("div_c", ui.Box { w: .Fixed { pt: 0.5 }, h: .Fixed { pt: 32.0 }, style: div_st })
+                                            draw_user_stat(mut v, "stat_hl", "Highlights", hl_val, cw, cell_st)
+                                        }
+                                    } else {
+                                        let cw = (inside_w - 0.5) / 2.0
+                                        v.col("stats_grid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                                            v.row("stats_row_a", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+                                                draw_user_stat(mut v, "stat_msgs", "Messages", msgs_val, cw, cell_st)
+                                                v.rect("div_mid_a", ui.Box { w: .Fixed { pt: 0.5 }, h: .Fixed { pt: 32.0 }, style: div_st })
+                                                draw_user_stat(mut v, "stat_channels", "Channels", channels_val, cw, cell_st)
+                                            }
+                                            hex_hairline(mut v, "stats_rule")
+                                            v.row("stats_row_b", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+                                                draw_user_stat(mut v, "stat_bits", "Bits", bits_val, cw, cell_st)
+                                                v.rect("div_mid_b", ui.Box { w: .Fixed { pt: 0.5 }, h: .Fixed { pt: 32.0 }, style: div_st })
+                                                draw_user_stat(mut v, "stat_hl", "Highlights", hl_val, cw, cell_st)
+                                            }
+                                        }
                                     }
-                                    v.space()
-                                })
-                                let body = if m.kind == MSG_ACTION {
-                                    let b = "* "
-                                    b.push(m.text.clone())
-                                    b
-                                } else { m.text.clone() }
-                                let body_color = if m.kind == MSG_ACTION { ui.Color.from_rgb(uw.color, 1.0) } else { col_text() }
-                                v.text("body", body, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(body_color) }))
-                            })
+                                }
+                            }
+                            let count_line = if uw.message_count == 0u64 {
+                                "No messages".clone()
+                            } else if uw.truncated {
+                                let c = "Latest "
+                                c.push_u64(USER_LOG_LIMIT)
+                                c.push(" of ")
+                                c.push_u64(uw.message_count)
+                                c
+                            } else {
+                                let c = fmt_usize(uw.message_count)
+                                c.push(" messages")
+                                c
+                            }
+                            v.col("messages_sec", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                                draw_user_section_head(mut v, "messages_head", "Session messages", count_line)
+                                let messages_card = hex_card_st(mut v)
+                                v.col("messages_card", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: messages_card }) { mut v =>
+                                    let messages_in = v.style(ui.Style {
+                                        bg: .Some(col_bg()), radius: 7.5, clip_children: true,
+                                    })
+                                    v.col("messages_card_in", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: messages_in }) { mut v =>
+                                        let time_st = v.style(ui.Style { font: hex_description_font(), color: .Some(col_dim()) })
+                                        let channel_st = v.style(ui.Style { font: hex_description_font(), color: .Some(col_info()) })
+                                        let bits_st = v.style(ui.Style { font: hex_font(12.0, FACE_INTER_530, 16.0, 0.0), color: .Some(col_accent_soft()) })
+                                        let flag_st = v.style(ui.Style { font: hex_font(10.5, FACE_INTER_530, 14.0, 0.04), color: .Some(col_accent()) })
+                                        v.scroll("user_log_scroll", ui.Box { w: .Fill, h: .Fill, gap: 1.0 }, |mut v| {
+                                            let n = uw.messages.len()
+                                            if n == 0u64 {
+                                                let empty_st = v.style(ui.Style { pad: ui.Insets.all(24.0) })
+                                                v.col("empty_log", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 4.0, style: empty_st }, |mut v| {
+                                                    v.text("t", "No chat messages from this user in this session.", v.style(ui.Style { font: hex_description_font(), color: .Some(col_dim()) }))
+                                                })
+                                            } else {
+                                                for ri in 0..n {
+                                                    let m = uw.messages[n - 1u64 - ri]
+                                                    let row_bg = if m.highlight {
+                                                        ui.Color.over_srgb(col_bg(), col_accent(), if m.mention { 0.13 } else { 0.07 })
+                                                    } else { ui.Color.clear() }
+                                                    let row_st = v.style(ui.Style {
+                                                        bg: .Some(row_bg),
+                                                        hover_bg: .Some(if m.highlight { row_bg } else { hex_col(0x1c1c1cu32) }),
+                                                        radius: 5.0,
+                                                        pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 6.0 },
+                                                    })
+                                                    v.col_ix(ri, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: row_st }, |mut v| {
+                                                        v.row("meta", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                                                            let tm = if m.time.len > 0u64 { m.time.clone() } else { "--:--".clone() }
+                                                            v.text("time", tm, time_st)
+                                                            let ch = "#"
+                                                            ch.push(m.channel.clone())
+                                                            v.text("channel", ch, channel_st)
+                                                            if m.bits > 0u64 {
+                                                                let bits = "+"
+                                                                bits.push_u64(m.bits)
+                                                                v.text("bits", bits, bits_st)
+                                                            }
+                                                            if m.highlight || m.mention {
+                                                                v.text("flag", if m.mention { "MENTION" } else { "HIGHLIGHT" }, flag_st)
+                                                            }
+                                                            v.space()
+                                                        })
+                                                        let body = if m.kind == MSG_ACTION {
+                                                            let b = "* "
+                                                            b.push(m.text.clone())
+                                                            b
+                                                        } else { m.text.clone() }
+                                                        let body_color = if m.kind == MSG_ACTION { ui.Color.from_rgb(uw.color, 1.0) } else { col_text() }
+                                                        v.text("body", body, v.style(ui.Style { font: hex_ui_compact(), color: .Some(body_color) }))
+                                                    })
+                                                }
+                                            }
+                                        })
+                                    }
+                                }
+                            }
                         }
                     }
-                })
+                }
             }
         }
     }
