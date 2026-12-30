@@ -9,8 +9,12 @@ extern uint32_t blood_win_set_titlebar(
     const float *client_rects_xywh, uint32_t rect_count
 );
 
-uint32_t bc_win_set_titlebar(uint64_t host, float height_pt, const float *rects, size_t rect_count) {
-    if (host == 0u || rect_count > 256u) return 0u;
+// Blood lowers `rects: [f32]` to (ptr, element_count), so float_count is the number of
+// floats in the flat x/y/w/h buffer, not the number of rectangles.
+uint32_t bc_win_set_titlebar(uint64_t host, float height_pt, const float *rects, size_t float_count) {
+    if (host == 0u || (float_count % 4u) != 0u) return 0u;
+    size_t rect_count = float_count / 4u;
+    if (rect_count > 256u) return 0u;
     if (rect_count > 0u && rects == NULL) return 0u;
     void *hwnd = blood_win_hwnd_for_host(host);
     if (hwnd == NULL) return 0u;
