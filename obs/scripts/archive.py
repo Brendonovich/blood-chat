@@ -42,7 +42,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True, help="directory containing workspace.blood")
     p.add_argument("--package", required=True, help="Blood package name to export")
-    p.add_argument("--out", type=Path, required=True, help="output directory for dock.h and libdock.a")
+    p.add_argument("--out", type=Path, required=True, help="output directory for dock.h and libdock library")
+    p.add_argument("--target", default="macos-arm64", help="Blood build target")
+    p.add_argument("--kind", choices=["staticlib", "cdylib"], default="staticlib", help="library kind")
     p.add_argument("--member", action="append", help="workspace-relative package directory (repeat for dependency closure)")
     p.add_argument("--source", type=Path, action="append", default=[], help="additional .blood file or source tree relative to workspace")
     args = p.parse_args()
@@ -101,12 +103,18 @@ def main():
         paths += ["_sdk/pkg/" + name.replace(".", "/") for name in sdk]
         config = config[:members.start()] + "members: " + json.dumps(paths) + config[members.end():]
         (stage / "workspace.blood").write_text(config)
-        subprocess.run([blood, "build", args.package, "--emit", "staticlib", "--target",
-                        "macos-arm64", "--emit-header", stage / "dock.h", "-o", stage / "libdock.a"],
+        if args.kind == "staticlib":
+            out_name = "libdock.a"
+        elif args.target.startswith("windows"):
+            out_name = "libdock.dll"
+        else:
+            out_name = "libdock.dylib"
+        subprocess.run([blood, "build", args.package, "--emit", args.kind, "--target",
+                        args.target, "--emit-header", stage / "dock.h", "-o", stage / out_name],
                        cwd=stage, check=True)
-        for name in ("libdock.a", "dock.h"):
+        for name in (out_name, "dock.h"):
             os.replace(stage / name, out / name)
-        print(f"Built {args.package}: {out}/libdock.a + dock.h")
+        print(f"Built {args.package}: {out}/{out_name} + dock.h")
 
 
 if __name__ == "__main__":

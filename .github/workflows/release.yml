@@ -121,10 +121,42 @@ jobs:
             if (-not $p.HasExited) { $p.Kill() }
           }
 
+      - name: Fetch pinned Blood source for OBS archive
+        run: |
+          $dir = "$HOME\github.com\anomalyco\blood"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          git -C $dir init -q
+          git -C $dir fetch --depth 1 https://github.com/anomalyco/blood.git 8575dd9acb021f1af55cb6f0637362e851ce24da
+
+      - name: Cache OBS Qt SDK
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: .build/qt-win
+          key: obs-qt6-6.8.3-win64
+
+      - name: Install OBS Qt SDK
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: |
+          New-Item -ItemType Directory -Force -Path .build\qt-win | Out-Null
+          curl.exe -fL --retry 3 -o .build\qt-win.zip https://github.com/obsproject/obs-deps/releases/download/2025-08-23/windows-deps-qt6-2025-08-23-x64.zip
+          tar.exe -xf .build\qt-win.zip -C .build\qt-win
+          if ($LASTEXITCODE -ne 0) { throw "Qt SDK extract failed" }
+
+      - name: Build Windows OBS plugin
+        run: ./scripts/build-obs-plugin-windows.ps1 -Blood "C:\blood-toolchain\blood.exe" -BloodSrc "$HOME\github.com\anomalyco\blood" -QtSdk "$PWD\.build\qt-win" -Out "$PWD\.build\obs-win"
+
+      - name: Package Windows OBS plugin
+        run: |
+          $version = [regex]::Match((Get-Content -Raw resources/Info.plist), '<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>').Groups[1].Value
+          Compress-Archive -Path ".build\obs-win\package\blood-chat" -DestinationPath "dist\BloodChat-OBS-$version-windows-x64.zip" -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: dist/Blood-Chat-*-windows-x64.zip
+          path: |
+            dist/Blood-Chat-*-windows-x64.zip
+            dist/BloodChat-OBS-*-windows-x64.zip
           if-no-files-found: error
 
   release:

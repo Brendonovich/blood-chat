@@ -1,4 +1,6 @@
+#ifndef _WIN32
 #include <arm_acle.h>
+#endif
 #include "dock.h"
 #ifdef DOCK_HAS_RESOURCES
 #include "resources.hpp"

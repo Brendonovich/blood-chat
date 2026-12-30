@@ -8,5 +8,13 @@ Package {
         Dep { name: "ui.app", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/ui/app" }, allow_ffi: true },
         Dep { name: "obs_dock" },
     ]
-    ffi: Ffi { symbols: ["dock_*", "bc_ipc_*"], macos: Link { c_sources: ["local.c"] } }
+    ffi: Ffi {
+        symbols: ["dock_*", "bc_ipc_*"]
+        macos: Link { c_sources: ["local.c"] }
+        windows: Link {
+            c_sources: ["win.c"]
+            c_flags: ["-std=c11", "-DWIN32_LEAN_AND_MEAN"]
+            libs: ["ws2_32", "kernel32"]
+        }
+    }
 }

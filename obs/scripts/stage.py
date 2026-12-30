@@ -12,6 +12,7 @@ for name in ["app", "vendor/obs_dock"]:
     shutil.copytree(root / "obs" / name, out / name)
 shutil.copyfile(root / "obs/workspace.blood", out / "workspace.blood")
 shutil.copyfile(root / "libs/ipc/local.c", app / "local.c")
+shutil.copyfile(root / "libs/ipc/win.c", app / "win.c")
 
 
 def source(name):
@@ -43,13 +44,15 @@ put("metadata", parts("core_state", ("namespace", "pub struct CoreChannel"),
                       ("fn retain_message", "fn ingest"), ("fn joined_contains", "fn init_core"))
     + "\n" + parts("core_update", ("fn merge_emotes", "fn account_snapshot")))
 put("util", parts("worker", ("pub const PROV_BTTV", "fn push_event"), ("fn is_quit", "fn drain_ui_cmds"),
-                  ("fn env_home", "/// Local"), ("fn delay_clamped", "pub fn image_worker")))
-put("assets", parts("assets", ("const ASSET_SLOTS", "struct Download"), ("fn asset_path", "fn publish_assets"),
-                    ("fn read_asset", None)))
+                  ("fn env_home", "fn append_log"), ("fn delay_clamped", "pub fn image_worker")))
+assets_src = parts("assets", ("const ASSET_SLOTS", "fn store_asset_bytes"), ("fn read_asset", None))
+assets_src = assets_src + "\n\n" + parts("persistence", ("fn write_private_bytes", "fn restore_daemon"))
+put("assets", assets_src)
 put("link", parts("desktop_link", ("fn reset_projection", "fn receive_desktop"), ("fn command_cost", "fn desktop_update")))
 put("client", parts("client", ("namespace", "fn spawn_daemon"), ("fn start_wire", "fn stop_daemon"),
                     ("fn receive_event", "fn client_session")))
-common = parts("main", ("fn write_text_atomic", "fn save_settings_and_layout"), ("fn toast", "fn fonts_dir"),
+common = parts("main", ("fn logs_dir", "fn load_settings"),
+               ("fn write_text_atomic", "fn save_settings_and_layout"), ("fn toast", "fn fonts_dir"),
                ("fn refresh_settings_inputs", "fn run_effects"), ("fn sync_chat_panes", "fn sync_tooltip_window"))
 # The headless viewport is authoritative. Never query the desktop AppKit window.
 common = common.replace("ui.WindowHost, MacChrome", "ui.WindowHost")
