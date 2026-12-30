@@ -141,6 +141,7 @@ fn project_event(mut s: AppState, move ev: ServerEvent) {
                     s.user_window.remote_id = p.id.clone()
                     s.user_window.remote_display = p.display.clone()
                     s.user_window.remote_description = p.description.clone()
+                    s.user_window.remote_image_url = p.profile_image_url.clone()
                     s.user_window.remote_type = p.broadcaster_type.clone()
                     s.user_window.remote_created = p.created_at.clone()
                     s.user_window.stat_followers = p.stats.followers
@@ -193,6 +194,7 @@ fn project_event(mut s: AppState, move ev: ServerEvent) {
         .Image { key, w, h, frames } => {
             let _ = s.pending_images.remove(key.clone())
             let _ = s.preloading_images.remove(key.clone())
+            let _ = s.priority_requested.remove(key.clone())
             let pf: Vec<PendingFrame> = []
             for f in move frames { pf.push(PendingFrame { pixels: f.pixels, delay_ms: f.delay_ms }) }
             s.pending_uploads.push(PendingImage { key, w, h, frames: move pf })
@@ -200,6 +202,7 @@ fn project_event(mut s: AppState, move ev: ServerEvent) {
         .ImageFailed { key } => {
             let _ = s.pending_images.remove(key.clone())
             let _ = s.preloading_images.remove(key.clone())
+            let _ = s.priority_requested.remove(key.clone())
             let _ = s.failed_images.insert(key)
         },
         .AuthBrowser { url } => {

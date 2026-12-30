@@ -89,14 +89,23 @@ fn sync_window_geometry(mut s: AppState, flush: bool) needs { MacChrome, std.sys
     }
 }
 
-fn main_window_spec(g: WindowGeometry) -> ui.app.WindowSpec {
+fn desktop_toolbar() -> ui.app.Toolbar {
+    if std.os.target() is .Windows { .Unified {} } else { .None }
+}
+
+fn main_window_spec_for(g: WindowGeometry, unified_titlebar: bool) -> ui.app.WindowSpec {
     let geom = g.sanitized()
     ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size.new(geom.w, geom.h),
             initial_origin: if geom.has_origin { .Some(ui.app.Point.new(geom.x, geom.y)) } else { .None },
+            toolbar: if unified_titlebar { .Unified {} } else { .None },
         },
     }
+}
+
+fn main_window_spec(g: WindowGeometry) -> ui.app.WindowSpec {
+    main_window_spec_for(g, std.os.target() is .Windows)
 }
 
 fn write_text_atomic(path: str, text: str) -> bool needs { std.sys.Fs } {
@@ -368,14 +377,22 @@ fn open_channel(mut s: AppState, raw: str, pause_seq: u64, do_pause: bool) {
     clear_unread(mut s, ch.clone())
 }
 
-fn request_image(mut s: AppState, url: str) {
+fn request_image(mut s: AppState, url: str, priority: bool) {
     if url.len == 0u64 { return }
     if s.images.contains(url.clone()) || s.failed_images.contains(url.clone()) { return }
     for up in s.pending_uploads { if up.key == url { return } }
-    if s.pending_images.contains(url) { return }
+    if s.pending_images.contains(url) {
+        // A background preload just became visible; ask the daemon to promote it in its queue.
+        if priority && !s.priority_requested.contains(url.clone()) {
+            s.priority_requested.insert(url.clone())
+            s.outbox.push(.RequestImage { key: url.clone(), priority: true })
+        }
+        return
+    }
     s.requested_images.insert(url.clone())
     s.pending_images.insert(url.clone())
-    s.outbox.push(.RequestImage { key: url.clone() })
+    if priority { s.priority_requested.insert(url.clone()) }
+    s.outbox.push(.RequestImage { key: url.clone(), priority })
 }
 
 fn append_emote_map_urls(mut out: Vec<str>, items: Map<str, EmoteDef>) {
@@ -455,7 +472,7 @@ fn request_preloaded_images(mut s: AppState) {
         let url = s.preload_queue[s.preload_pos].clone()
         s.preload_pos += 1u64
         if url.len == 0u64 || s.requested_images.contains(url.clone()) || s.images.contains(url.clone()) || s.pending_images.contains(url.clone()) || s.failed_images.contains(url.clone()) { continue }
-        request_image(mut s, url.clone())
+        request_image(mut s, url.clone(), false)
         if s.pending_images.contains(url.clone()) { s.preloading_images.insert(url) }
     }
 }
@@ -469,6 +486,44 @@ fn append_picker_urls(s: AppState, mut out: Vec<str>, scope: u8, provider: u8, q
             if !hay.contains(q.clone()) { continue }
         }
         out.push(it.url.clone())
+    }
+}
+
+fn append_user_history_image_urls(s: AppState, mut out: Vec<str>) {
+    let uw = s.user_window
+    if !uw.open { return }
+    for i in 0..uw.messages.len() {
+        let m = uw.messages[i]
+        if m.kind != MSG_CHAT && m.kind != MSG_ACTION { continue }
+        for bi in 0..m.badges.len() {
+            let bu = resolve_badge_url(s, m.channel.clone(), m.badges[bi].name.clone(), m.badges[bi].version.clone())
+            if bu.len > 0u64 && !s.failed_images.contains(bu.clone()) { out.push(bu) }
+        }
+        let toks = tokenize_message(m.text.clone(), m.emotes.clone())
+        for tok in toks {
+            if tok.kind == TOK_TWITCH_EMOTE {
+                if s.settings.provider_twitch {
+                    let u = twitch_emote_url(tok.id.clone())
+                    if !s.failed_images.contains(u.clone()) { out.push(u) }
+                }
+            } else if tok.kind == TOK_WORD {
+                let u = resolve_emote_url(s, m.channel.clone(), tok.text.clone())
+                if u.len > 0u64 && !s.failed_images.contains(u.clone()) { out.push(u) }
+            }
+        }
+    }
+}
+
+fn request_user_history_images(mut s: AppState) {
+    if !s.user_window.open { return }
+    let urls: Vec<str> = []
+    append_user_history_image_urls(s, mut urls)
+    let now = s.frame_count
+    for url in urls {
+        request_image(mut s, url.clone(), true)
+        if s.images.contains(url.clone()) {
+            let _ = s.images.modify(url, |mut img| { img.used_ms = now })
+        }
     }
 }
 
@@ -541,12 +596,16 @@ fn request_needed_images(mut s: AppState) {
             wanted.push(picker_urls[mut_i].clone())
         }
     }
+    if s.user_window.open && s.user_window.remote_image_url.len > 0u64 && !s.failed_images.contains(s.user_window.remote_image_url.clone()) {
+        wanted.push(s.user_window.remote_image_url.clone())
+    }
     s.visible_images = wanted.clone()
     let now = s.frame_count
     for url in wanted {
-        request_image(mut s, url.clone())
+        request_image(mut s, url.clone(), true)
         let _ = s.images.modify(url, |mut img| { img.used_ms = now })
     }
+    request_user_history_images(mut s)
     request_preloaded_images(mut s)
 }
 
@@ -1187,7 +1246,7 @@ fn needs_image_upload(s: AppState) -> bool {
     false
 }
 
-fn upload_visible_images(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost } {
+fn upload_visible_images(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let visible = s.visible_images.clone()
     for key in visible {
         let want = false
@@ -1207,19 +1266,114 @@ fn upload_visible_images(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) nee
             if !evict_gpu_slot(mut s, mut r) { break }
         }
         if s.gpu_image_count >= MAX_EMOTE_IMAGES { break }
+        let started_ns = now_ns()
         let uploaded: Vec<ui.ImageId> = []
         r.with_window(AppWin.Main, |mut w| {
             uploaded.push(w.upload_image(mut_pixels.view_of(), mut_pxw, mut_pxh))
         })
         if uploaded.len() == 0u64 || uploaded[0u64].is_none() {
+            image_log(logs_dir(), "gpu_upload_fail", key.clone(), "")
             let _ = s.failed_images.insert(key.clone())
             let _ = s.images.remove(key)
             continue
         }
         let new_id = uploaded[0u64]
+        let fields: str = "ms="
+        fields.push_u64(ms_since(started_ns))
+        fields.push(" px_w=")
+        fields.push_u64(mut_pxw)
+        fields.push(" px_h=")
+        fields.push_u64(mut_pxh)
+        fields.push(" gpu=")
+        fields.push_u64(s.gpu_image_count)
+        image_log(logs_dir(), "gpu_upload", key.clone(), fields)
         let _ = s.images.modify(key, |mut img| { img.id = new_id; img.anim_frame = 0u64 })
         s.gpu_image_count += 1u64
     }
+}
+
+/// Mirrors the open profile's Twitch avatar into the user window's own GPU renderer. The profile
+/// window is a separate surface from the main chat window, so it cannot reuse the chat texture id.
+fn sync_user_avatar_image(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) -> bool needs { ui.WindowHost } {
+    let want = if s.user_window.open { s.user_window.remote_image_url.clone() } else { "".clone() }
+    let have_url = s.user_window.avatar_url.clone()
+    let have_id = s.user_window.avatar_id
+    if have_url == want && (want.len == 0u64 || !have_id.is_none()) { return false }
+    let changed = false
+    if !have_id.is_none() {
+        let old = have_id
+        let _ = r.with_window(AppWin.User, |mut w| { w.release_image(old) })
+        s.user_window.avatar_id = ui.ImageId.none()
+        s.user_window.avatar_url = ""
+    }
+    if want.len == 0u64 || s.failed_images.contains(want.clone()) { return true }
+    if s.images.get_view(want.clone()) is .Some(img) {
+        if img.pixels.len() > 0u64 && img.pixels[0u64].len() > 0u64 && img.w > 0u32 && img.h > 0u32 {
+            let pixels = img.pixels[0u64].clone()
+            let pxw = img.w.to_u64()
+            let pxh = img.h.to_u64()
+            let uploaded: Vec<ui.ImageId> = []
+            let _ = r.with_window(AppWin.User, |mut w| { uploaded.push(w.upload_image(pixels.view_of(), pxw, pxh)) })
+            if uploaded.len() > 0u64 && !uploaded[0u64].is_none() {
+                s.user_window.avatar_id = uploaded[0u64]
+                s.user_window.avatar_url = want
+                return true
+            }
+            return false
+        }
+    }
+    changed
+}
+
+/// Uploads the open profile's history badges/emotes into the user window's renderer. Main chat
+/// textures live in another GPU window, so each URL gets its own texture id here.
+fn sync_user_history_images(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) -> bool needs { ui.WindowHost } {
+    let key = if s.user_window.open {
+        let k = s.user_window.login.clone()
+        k.push("|")
+        k.push(s.user_window.source_channel.clone())
+        k
+    } else { "".clone() }
+    let changed = false
+    if s.user_images_profile != key {
+        if s.user_images.len() > 0u64 {
+            let old = std.mem.replace(mut s.user_images, Vec.new<UserImageRef>())
+            let ids: Vec<ui.ImageId> = []
+            for item in old { ids.push(item.id) }
+            if ids.len() > 0u64 {
+                let _ = r.with_window(AppWin.User, |mut w| {
+                    for id in ids { w.release_image(id) }
+                })
+            }
+        }
+        s.user_images_profile = key
+        changed = true
+    }
+    if !s.user_window.open { return changed }
+    let wanted: Vec<str> = []
+    append_user_history_image_urls(s, mut wanted)
+    let seen: Set<str> = Set.new()
+    for url in wanted {
+        if url.len == 0u64 || seen.contains(url.clone()) { continue }
+        seen.insert(url.clone())
+        if !user_frame_id(s, url.clone()).is_none() { continue }
+        if s.user_images.len() >= 240u64 { break }
+        if s.images.get_view(url.clone()) is .Some(img) {
+            if img.pixels.len() > 0u64 && img.pixels[0u64].len() > 0u64 && img.w > 0u32 && img.h > 0u32 {
+                let pixels = img.pixels[0u64].clone()
+                let pxw = img.w.to_u64()
+                let pxh = img.h.to_u64()
+                let uploaded: Vec<ui.ImageId> = []
+                let _ = r.with_window(AppWin.User, |mut w| { uploaded.push(w.upload_image(pixels.view_of(), pxw, pxh)) })
+                if uploaded.len() > 0u64 && !uploaded[0u64].is_none() {
+                    let img = UserImageRef { url: url.clone(), id: uploaded[0u64] }
+                    s.user_images.push(move img)
+                    changed = true
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn trim_image_cache(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost } {
@@ -1253,7 +1407,7 @@ fn trim_image_cache(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { 
     }
 }
 
-fn process_uploads(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost } {
+fn process_uploads(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let inserted = false
     if s.pending_uploads.len() > 0u64 {
         let ups = std.mem.replace(mut s.pending_uploads, Vec.new<PendingImage>())
@@ -1267,6 +1421,15 @@ fn process_uploads(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { u
                 delays.push(f.delay_ms)
             }
             if pixels.len() == 0u64 { continue }
+            let fields: str = "frames="
+            fields.push_u64(pixels.len())
+            fields.push(" w=")
+            fields.push_u64(up.w.to_u64())
+            fields.push(" h=")
+            fields.push_u64(up.h.to_u64())
+            fields.push(" pending=")
+            fields.push_u64(s.pending_uploads.len())
+            image_log(logs_dir(), "ui_received", key.clone(), fields)
             s.images.insert(key, EmoteImage {
                 w: up.w, h: up.h, id: ui.ImageId.none(),
                 delays, pixels, anim_frame: 0u64, used_ms: s.frame_count,
@@ -1328,8 +1491,45 @@ fn process_image_animations(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) 
     }
 }
 
-fn run_effects(mut s: AppState, ready: bool, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, MacChrome } {
+fn sync_windows_titlebar(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, WinChrome } {
+    if !s.windows_chrome { return }
+    if r.find_slot(AppWin.Main) is .Some(ix) {
+        let leased = r.take_slot(ix)
+        if move leased is .Some(lw) {
+            defer r.restore_slot(ix, move lw)
+            let host = lw.sh.host_handle()
+            if host != 0u64 {
+                let vw = lw.session.scene.vp().w
+                let widths: Vec<f32> = []
+                for i in 0..s.tabs.len() {
+                    let active = i == s.active_tab
+                    let face = if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+                    widths.push(lw.sh.measure_text(tab_label(s, s.tabs[i]), 11.5f32, face, ""))
+                }
+                let rects = topbar_client_rects(s, vw, widths.view_of(), !(s.modal is Modal.None))
+                let _ = WinChrome.set_titlebar(host, TOPBAR_H, rects.view_of())
+            }
+        }
+    }
+    if s.user_window.open {
+        if r.find_slot(AppWin.User) is .Some(ix) {
+            let leased = r.take_slot(ix)
+            if move leased is .Some(lw) {
+                defer r.restore_slot(ix, move lw)
+                let host = lw.sh.host_handle()
+                if host != 0u64 {
+                    let vw = lw.session.scene.vp().w
+                    let rects = user_topbar_client_rects(s, vw)
+                    let _ = WinChrome.set_titlebar(host, TOPBAR_H, rects.view_of())
+                }
+            }
+        }
+    }
+}
+
+fn run_effects(mut s: AppState, ready: bool, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, MacChrome, WinChrome } {
     MacChrome.align_traffic_lights(18.0)
+    sync_windows_titlebar(mut s, mut r)
     if s.pending_focus_app {
         s.pending_focus_app = false
         MacChrome.focus_app()
@@ -1694,11 +1894,12 @@ fn shell(s: AppState, mut sh: ui.app.Shell<AppWin, Msg>) {
         })
     }
     if s.user_window.open {
-        let title = cat2("Blood Chat - @", s.user_window.login.clone())
+        let title = user_window_title(s)
         sh.window_with(AppWin.User, title, ui.app.WindowSpec {
             kind: .Standard {
                 initial_size: ui.Size.new(420.0, 580.0),
                 min: .Some(ui.Size.new(300.0, 360.0)),
+                toolbar: desktop_toolbar(),
             },
         })
         sh.on_close(.CloseUserWindow)
@@ -1717,7 +1918,7 @@ pub fn main() -> u8 {
     if role == "--stop" {
         return provide { LocalHost, std.sys.Host } { stop_daemon() }
     }
-    provide { LocalHost, std.sys.Host, std.tasks.PoolTasks, MacChrome, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { LocalHost, std.sys.Host, std.tasks.PoolTasks, MacChrome, WinChrome, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         ensure_dir(config_dir())
         let state = init_client(load_settings(), load_layout())
         state.window_geom = load_window_geometry()
@@ -1725,6 +1926,7 @@ pub fn main() -> u8 {
         state.follow_joined = true
         state.hover_external = std.os.target_os() == 1
         state.desktop_chrome = true
+        state.windows_chrome = std.os.target() is .Windows
         reset_projection(mut state)
         refresh_settings_inputs(mut state)
         let env_cid = std.sys.Env.var("BLOOD_CHAT_CLIENT_ID") ?? ""
@@ -1733,12 +1935,13 @@ pub fn main() -> u8 {
         let quit = std.sync.Shared.new_atomic<bool>(false)
         let dir = runtime_dir()
         let path = socket_path()
+        let log_dir = logs_dir()
         ensure_dir(data_dir())
         let rc = scope {
             let link = fork {
                 let m = box.share()
                 let q = quit.share()
-                ipc_worker(dir, path, m, q)
+                ipc_worker(dir, path, log_dir.clone(), m, q)
                 q.release_atomic()
                 m.release_mutex()
             }
@@ -1767,6 +1970,11 @@ pub fn main() -> u8 {
                 sync_chat_panes(mut state, mut r, true)
                 process_uploads(mut state, mut r)
                 process_image_animations(mut state, mut r)
+                let avatar_changed = sync_user_avatar_image(mut state, mut r)
+                let history_changed = sync_user_history_images(mut state, mut r)
+                if (avatar_changed || history_changed) && state.user_window.open {
+                    r.invalidate(AppWin.User)
+                }
                 sync_tooltip_window(mut state, mut r)
                 run_effects(mut state, ready, mut r)
                 if child > 0 && LocalHost.reap(child) != 0 { child = 0 }

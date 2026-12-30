@@ -52,9 +52,9 @@ def check_rejections():
 
 def check(first):
     with connect() as sock, sock.makefile("rb") as stream:
-        send(sock, {"Hello": {"version": 2}})
+        send(sock, {"Hello": {"version": 4}})
         events = through(stream, "SnapshotEnd")
-        assert events[0] == {"Welcome": {"version": 2}}, events[0]
+        assert events[0] == {"Welcome": {"version": 4}}, events[0]
         membership = next(e["ChannelsChanged"]["joined"] for e in events if "ChannelsChanged" in e)
         assert membership == (["one", "two"] if first else ["two"]), membership
         if first:

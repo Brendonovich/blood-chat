@@ -128,7 +128,7 @@ fn publish_events(mut io: Wire, mut d: DaemonState, id: str, now: u64) -> bool {
     true
 }
 
-fn server_turn(mut io: Wire, fd: std.os.Fd, id: str, mut d: DaemonState, w: WorkerQueues, now: u64, mut stop: bool) -> bool needs { std.sys.Net } {
+fn server_turn(mut io: Wire, fd: std.os.Fd, id: str, mut d: DaemonState, w: WorkerQueues, asset_dir: str, now: u64, mut stop: bool) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env } {
     if io.closing { return flush_wire(mut io, fd, now) }
     if !read_wire(mut io, fd, now) { return false }
     if !publish_events(mut io, mut d, id, now) { return false }
@@ -140,7 +140,7 @@ fn server_turn(mut io: Wire, fd: std.os.Fd, id: str, mut d: DaemonState, w: Work
             if !(cmd is .Hello { version } && version == PROTOCOL_VERSION) { return reject_frame(mut io, now) }
             io.ready = true
         } else if cmd is .Hello { .. } { return reject_frame(mut io, now) }
-        if cmd is .RequestImage { key } && (key.len > 4096 || d.requested_images.len() >= 4096) {
+        if cmd is .RequestImage { key, .. } && (key.len > 4096 || d.requested_images.len() >= 4096) {
             return reject_frame(mut io, now)
         }
         if cmd is .SetRules { highlights, ignores } && highlights.len() + ignores.len() > 1024 {
@@ -157,8 +157,29 @@ fn server_turn(mut io: Wire, fd: std.os.Fd, id: str, mut d: DaemonState, w: Work
                 if !publish_events(mut io, mut d, id, now) { return false }
             }
         } else {
-            handle_command(mut d, w, id, move cmd)
-            if !publish_events(mut io, mut d, id, now) { return false }
+            let served_cached = false
+            if cmd is .RequestImage { key, priority } {
+                let cached = false
+                for asset in d.assets { if asset.key == key { cached = true; break } }
+                let failed = d.failed_images.contains(key.clone())
+                let inflight = d.requested_images.contains(key.clone())
+                let fields: str = "pri="
+                fields.push(if priority { "1" } else { "0" })
+                fields.push(" cached=")
+                fields.push(if cached { "1" } else { "0" })
+                fields.push(" failed=")
+                fields.push(if failed { "1" } else { "0" })
+                fields.push(" inflight=")
+                fields.push(if inflight { "1" } else { "0" })
+                image_log(logs_dir(), "request", key.clone(), fields)
+                if !cached && !failed && !inflight {
+                    served_cached = try_serve_cached_image(mut d, w, id, key.clone(), asset_dir.clone(), image_cache_dir(), logs_dir())
+                }
+            }
+            if !served_cached {
+                handle_command(mut d, w, id, move cmd)
+                if !publish_events(mut io, mut d, id, now) { return false }
+            } else if !publish_events(mut io, mut d, id, now) { return false }
         }
     }
     flush_wire(mut io, fd, now)
@@ -177,14 +198,18 @@ fn serve(listener: std.os.Fd, mut d: DaemonState, w: WorkerQueues, dir: str)
         if now >= next_tick {
             next_tick = now + 50000000
             tick_core(mut d, w)
-            publish_assets(mut d, dir)
+        } else {
+            // Reduce worker events as soon as they arrive instead of waiting for the
+            // 50 ms domain tick; this keeps downloaded images moving with less latency.
+            drain_worker_events(mut d, w)
         }
+        publish_assets(mut d, dir, logs_dir())
         let i: u64 = 0
         let pending_wire = false
         while i < clients.len() && !stop {
             let id = clients[i].id.clone()
             let fd = std.os.from_raw(clients[i].raw)
-            if server_turn(mut clients[i].io, fd, id, mut d, w, now, mut stop) {
+            if server_turn(mut clients[i].io, fd, id, mut d, w, dir.clone(), now, mut stop) {
                 clients[i].raw = std.os.into_raw(move fd)
                 if clients[i].io.tx.len() > 0u64 { pending_wire = true }
                 i += 1
@@ -227,6 +252,7 @@ fn daemon_role() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Uni
     {
         let w = worker_queues()
         let log_dir = logs_dir()
+        let cache_dir = image_cache_dir()
         let quit = std.sync.Shared.new_atomic<bool>(false)
         start_core(d, w)
         let rc = scope {
@@ -247,22 +273,42 @@ fn daemon_role() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Uni
             }
             let t_img1 = fork {
                 let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
-                image_worker(a, b, q)
+                image_worker(a, b, q, log_dir.clone(), cache_dir.clone(), 1u32)
                 q.release_atomic(); b.release_mutex(); a.release_mutex()
             }
             let t_img2 = fork {
                 let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
-                image_worker(a, b, q)
+                image_worker(a, b, q, log_dir.clone(), cache_dir.clone(), 2u32)
                 q.release_atomic(); b.release_mutex(); a.release_mutex()
             }
             let t_img3 = fork {
                 let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
-                image_worker(a, b, q)
+                image_worker(a, b, q, log_dir.clone(), cache_dir.clone(), 3u32)
                 q.release_atomic(); b.release_mutex(); a.release_mutex()
             }
             let t_img4 = fork {
                 let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
-                image_worker(a, b, q)
+                image_worker(a, b, q, log_dir.clone(), cache_dir.clone(), 4u32)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img5 = fork {
+                let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                image_worker(a, b, q, log_dir.clone(), cache_dir.clone(), 5u32)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img6 = fork {
+                let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                image_worker(a, b, q, log_dir.clone(), cache_dir.clone(), 6u32)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img7 = fork {
+                let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                image_worker(a, b, q, log_dir.clone(), cache_dir.clone(), 7u32)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img8 = fork {
+                let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                image_worker(a, b, q, log_dir.clone(), cache_dir.clone(), 8u32)
                 q.release_atomic(); b.release_mutex(); a.release_mutex()
             }
             let t_auth = fork {
@@ -279,6 +325,10 @@ fn daemon_role() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Uni
             let _ = std.tasks.Task.join(move t_img2)
             let _ = std.tasks.Task.join(move t_img3)
             let _ = std.tasks.Task.join(move t_img4)
+            let _ = std.tasks.Task.join(move t_img5)
+            let _ = std.tasks.Task.join(move t_img6)
+            let _ = std.tasks.Task.join(move t_img7)
+            let _ = std.tasks.Task.join(move t_img8)
             let _ = std.tasks.Task.join(move t_auth)
             0u8
         }

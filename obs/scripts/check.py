@@ -18,8 +18,8 @@ def serve(listener, received):
                 peer.sendall(json.dumps(event).encode() + b"\n")
 
             peer.settimeout(10)
-            assert json.loads(stream.readline()) == {"Hello": {"version": 2}}
-            emit(Welcome=dict(version=2))
+            assert json.loads(stream.readline()) == {"Hello": {"version": 4}}
+            emit(Welcome=dict(version=4))
             emit(SnapshotBegin=dict(channel=""))
             emit(Status=dict(text="Online", online=True))
             emit(ChannelsChanged=dict(joined=["studio", "unopened"]))

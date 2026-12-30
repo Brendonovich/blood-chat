@@ -73,8 +73,7 @@ fn desktop_session(settings: Settings, layout: LayoutFile, account: AccountFile,
     (move d, move s)
 }
 
-fn tick_core(mut d: DaemonState, w: WorkerQueues) {
-    d.frame_count += 1
+fn drain_worker_events(mut d: DaemonState, w: WorkerQueues) {
     let events = w.evt_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<UiEvent>()) }
     for ev in move events {
         // The auth worker is serial. A private marker separates startup
@@ -95,6 +94,11 @@ fn tick_core(mut d: DaemonState, w: WorkerQueues) {
         dispatch(mut d, move event, w)
         if finished { d.auth_owner = ""; d.login_started = false }
     }
+}
+
+fn tick_core(mut d: DaemonState, w: WorkerQueues) {
+    d.frame_count += 1
+    drain_worker_events(mut d, w)
     sync_badge_requests(mut d, w.auth_q)
     sync_twitch_emote_requests(mut d, w.auth_q)
     sync_live_requests(mut d, w.meta_q)

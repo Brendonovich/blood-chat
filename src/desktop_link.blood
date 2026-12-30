@@ -25,6 +25,7 @@ fn reset_projection(mut s: AppState) {
     s.pending_images = Set.new<str>()
     s.requested_images = Set.new<str>()
     s.preloading_images = Set.new<str>()
+    s.priority_requested = Set.new<str>()
     s.preload_signature = ""
     s.preload_queue = []
     s.preload_pos = 0u64
@@ -95,7 +96,7 @@ fn command_cost(cmd: ClientCommand) -> u64 {
     let size: u64 = 0
     match cmd {
         .Send { channel, text, expected_login, .. } => size = channel.len + text.len + expected_login.len,
-        .RequestImage { key } => size = key.len,
+        .RequestImage { key, .. } => size = key.len,
         .SubmitToken { token, client_id } => size = token.len + client_id.len,
         .AuthStart { client_id } | .DeviceStart { client_id } => size = client_id.len,
         .SetRules { highlights, ignores } => {

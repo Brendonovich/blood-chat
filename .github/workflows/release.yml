@@ -106,8 +106,8 @@ jobs:
               if ($p.HasExited) { throw "daemon exited early with code $($p.ExitCode)" }
               throw "daemon did not publish $addr"
             }
-            & $exe --stop
-            if ($LASTEXITCODE -ne 0) { throw "daemon stop failed with $LASTEXITCODE" }
+            $stop = Start-Process -FilePath $exe -ArgumentList "--stop" -Wait -PassThru
+            if ($stop.ExitCode -ne 0) { throw "daemon stop failed with $($stop.ExitCode)" }
             if (-not $p.WaitForExit(5000)) { throw "daemon did not exit after stop" }
           } finally {
             if (-not $p.HasExited) { $p.Kill() }

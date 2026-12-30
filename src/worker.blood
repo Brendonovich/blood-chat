@@ -25,9 +25,13 @@ pub enum MetaCmd {
 }
 
 pub enum ImageCmd {
-    Fetch { key: str, url: str }
+    Fetch { key: str, url: str, priority: bool }
     Quit
 }
+
+/// Number of concurrent image fetch workers. Keep more fetchers than the client's
+/// background preload allowance so on-screen emotes never wait behind preloads.
+pub const IMAGE_WORKERS: u64 = 8u64
 
 pub enum AuthCmd {
     LoginBoundary
@@ -62,7 +66,7 @@ pub enum UiEvent {
     BadgeSet { channel: str, badges: Vec<BadgeDef> }
     UserProfile { login: str, channel: str, profile: Option<UserProfile> }
     Live { channel: str, live: bool, display: str }
-    Downloaded { key: str, bytes: Vec<u8> }
+    Downloaded { key: str, bytes: Vec<u8>, fetched_ms: u64 }
     Image { key: str, w: u32, h: u32, frames: Vec<FrameData> }
     ImageFailed { key: str }
     AuthOk { login: str, token: str, client_id: str, refresh: str }
@@ -112,16 +116,62 @@ fn drain_auth_cmds(q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>) -> Vec<Auth
     q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<AuthCmd>()) }
 }
 
-fn pop_image_batch(q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>) -> Vec<ImageCmd> {
-    q.with_mutex { mut items =>
-        let out: Vec<ImageCmd> = []
-        let n = 0u64
-        while items.len() > 0u64 && n < 4u64 {
-            let cmd = items.pop() ?? break
-            out.push(cmd)
-            n += 1u64
+fn insert_image_cmd(mut items: Vec<ImageCmd>, move cmd: ImageCmd, priority: bool) {
+    if priority {
+        // Insert after already queued priority fetches so on-screen emotes keep FIFO order.
+        let pos = 0u64
+        while pos < items.len() {
+            if items[pos] is ImageCmd.Fetch { priority: true, .. } { pos += 1u64 } else { break }
         }
-        out
+        let _ = try { items.insert(pos, move cmd)? } catch { _ => () }
+    } else {
+        items.push(move cmd)
+    }
+}
+
+/// Queue an image fetch. Visible/on-screen requests go ahead of background preloads.
+pub fn queue_image_fetch(q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, key: str, url: str, priority: bool) {
+    q.with_mutex { mut items =>
+        insert_image_cmd(mut items, ImageCmd.Fetch { key: key.clone(), url: url.clone(), priority }, priority)
+    }
+}
+
+/// Move an already queued background preload to the visible priority section.
+pub fn promote_image_fetch(q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, key: str) {
+    q.with_mutex { mut items =>
+        let found: Option<u64> = .None
+        for i in 0..items.len() {
+            if items[i] is ImageCmd.Fetch { key: k, priority, .. } && k == key {
+                if !priority { found = .Some(i) }
+                break
+            }
+        }
+        if found is .Some(i) {
+            let old = items.remove(i) ?? ImageCmd.Quit
+            if old is ImageCmd.Fetch { key: k, url: u, .. } {
+                insert_image_cmd(mut items, ImageCmd.Fetch { key: k, url: u, priority: true }, true)
+            }
+        }
+    }
+}
+
+/// Pop exactly one command, preferring visible fetches over background preloads.
+fn pop_image_cmd(q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>) -> Option<ImageCmd> {
+    q.with_mutex { mut items =>
+        let pick: Option<u64> = .None
+        for i in 0..items.len() {
+            if items[i] is ImageCmd.Fetch { priority: true, .. } { pick = .Some(i); break }
+        }
+        if pick is .None {
+            for i in 0..items.len() {
+                if items[i] is ImageCmd.Fetch { .. } { pick = .Some(i); break }
+            }
+        }
+        if pick is .Some(i) {
+            return .Some(items.remove(i) ?? ImageCmd.Quit)
+        }
+        if items.len() > 0u64 { return .Some(items.pop() ?? ImageCmd.Quit) }
+        .None
     }
 }
 
@@ -170,6 +220,30 @@ fn time_label(ts_ms: i64) -> str needs { std.sys.Clock } {
 fn now_ts_ms() -> i64 needs { std.sys.Clock } {
     std.time.wall_ns() / 1_000_000i64
 }
+
+/// Append one structured image-pipeline timing line to `<data>/logs/images.log`.
+/// All stages (UI, IPC, daemon, fetchers) share this file so a slow emote can be
+/// traced end to end by its URL key.
+pub fn image_log(log_dir: str, phase: str, key: str, fields: str) needs { std.sys.Clock, std.sys.Fs } {
+    let line: str = "IMG "
+    line.push_u64(now_ts_ms().to_u64())
+    line.push(" ")
+    line.push(phase)
+    line.push(" key=")
+    line.push(key.clone())
+    if fields.len > 0u64 {
+        line.push(" ")
+        line.push(fields)
+    }
+    line.push("\n")
+    ensure_dir(log_dir.clone())
+    let path = cat2(log_dir.clone(), "/images.log")
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Append)? } catch { _ => return }
+    defer std.sys.Fs.close_quiet(move fd)
+    let lb: Vec<u8> = std.bytes.of_str(line)
+    let _ = try { std.sys.Fs.write_all(fd, lb.view_of())? } catch { _ => () }
+}
+
 
 fn append_log(log_dir: str, channel: str, author: str, text: str, ts_ms: i64) needs { std.sys.Fs, std.sys.Clock } {
     let ts = std.time.Timestamp { ns: ts_ms * 1_000_000i64 }
@@ -646,32 +720,149 @@ fn decode_frames(bytes: Vec<u8>) -> Option<(u32, u32, Vec<FrameData>)> {
     .Some((hdr.w, hdr.h, frames))
 }
 
-pub fn image_worker(img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) needs { http.Client, std.sys.Clock } {
+fn ms_since(start_ns: u64) -> u64 needs { std.sys.Clock } {
+    let now = now_ns()
+    if now >= start_ns { (now - start_ns) / 1_000_000u64 } else { 0u64 }
+}
+
+fn fetch_log_fields(priority: bool, worker_id: u32) -> str {
+    let fields: str = "pri="
+    fields.push(if priority { "1" } else { "0" })
+    fields.push(" worker=")
+    fields.push_u64(worker_id.to_u64())
+    fields
+}
+
+pub fn image_worker(img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>, quit: std.sync.Shared<std.sync.Atomic<bool>>, log_dir: str, cache_dir: str, worker_id: u32) needs { http.Client, std.sys.Clock, std.sys.Fs } {
     loop {
         if is_quit(quit) { break }
-        let batch = pop_image_batch(img_q)
-        if batch.len() == 0u64 {
-            sleep_ms(25i64)
-            continue
-        }
-        for cmd in batch {
-            if is_quit(quit) { return }
-            match cmd {
-                .Quit => quit.with { q => q.store(true, .Relaxed) },
-                .Fetch { key, url } => {
-                    let key = key.clone()
-                    let url = url.clone()
-                    let req = http.ClientRequest.get(url)
-                        .with_timeout(http.ClientTimeout { total_ms: 15000u64 })
+        let cmd = pop_image_cmd(img_q) ?? { sleep_ms(5i64); continue }
+        if is_quit(quit) { return }
+        match cmd {
+            .Quit => quit.with { q => q.store(true, .Relaxed) },
+            .Fetch { key, url, priority } => {
+                let key = key.clone()
+                let url = url.clone()
+                let started_ns = now_ns()
+                let start_fields = fetch_log_fields(priority, worker_id)
+                image_log(log_dir.clone(), "fetch_start", key.clone(), start_fields)
+                let cached_meta = read_image_cache_meta(cache_dir.clone(), key.clone())
+                let req = try {
+                    let r0 = http.ClientRequest.get(url.clone())
+                    let r1 = r0.with_header("Accept", "image/webp,image/png,image/gif,image/*;q=0.8")?
+                    let r2 = r1.with_header("User-Agent", "blood-chat/0.1")?
+                    let r3 = if cached_meta is .Some(meta) && meta.etag.len > 0u64 {
+                        r2.with_header("If-None-Match", meta.etag.clone())?
+                    } else { r2 }
+                    let r4 = if cached_meta is .Some(meta) && meta.last_modified.len > 0u64 {
+                        r3.with_header("If-Modified-Since", meta.last_modified.clone())?
+                    } else { r3 }
+                    r4.with_timeout(http.ClientTimeout { total_ms: 15000u64 })
                         .with_max_response_bytes(2_000_000u64)
-                    let resp = try { http.Client.execute(req)? } catch { _ => { push_event(evt_q, .ImageFailed { key: key.clone() }); continue } }
-                    if resp.status < 200u16 || resp.status >= 300u16 {
-                        push_event(evt_q, .ImageFailed { key: key.clone() })
-                        continue
+                } catch { _ => {
+                    let fields = fetch_log_fields(priority, worker_id)
+                    fields.push(" ms=")
+                    fields.push_u64(ms_since(started_ns))
+                    fields.push(" error=invalid_header")
+                    image_log(log_dir.clone(), "fetch_err", key.clone(), fields)
+                    push_event(evt_q, .ImageFailed { key: key.clone() })
+                    continue
+                } }
+                let resp = try { http.Client.execute(req)? } catch { _ => {
+                    if cached_meta is .Some(meta) {
+                        if read_image_cache_body(cache_dir.clone(), key.clone(), meta.size) is .Some(body) {
+                            let fields = fetch_log_fields(priority, worker_id)
+                            fields.push(" ms=")
+                            fields.push_u64(ms_since(started_ns))
+                            fields.push(" error=network")
+                            image_log(log_dir.clone(), "cache_fallback", key.clone(), fields)
+                            push_event(evt_q, .Downloaded { key, bytes: body, fetched_ms: now_ts_ms().to_u64() })
+                            continue
+                        }
                     }
-                    push_event(evt_q, .Downloaded { key, bytes: resp.body })
-                },
-            }
+                    let fields = fetch_log_fields(priority, worker_id)
+                    fields.push(" ms=")
+                    fields.push_u64(ms_since(started_ns))
+                    fields.push(" error=network")
+                    image_log(log_dir.clone(), "fetch_err", key.clone(), fields)
+                    push_event(evt_q, .ImageFailed { key: key.clone() })
+                    continue
+                } }
+                let elapsed_ms = ms_since(started_ns)
+                if resp.status == 304u16 {
+                    if cached_meta is .Some(meta) {
+                        if read_image_cache_body(cache_dir.clone(), key.clone(), meta.size) is .Some(body) {
+                            let now_ms = now_ts_ms().to_u64()
+                            let new_etag = resp.header("etag") ?? ""
+                            let new_last_modified = resp.header("last-modified") ?? ""
+                            let new_cc = resp.header("cache-control") ?? ""
+                            let (_, new_max_age) = parse_cache_control(new_cc)
+                            let updated = ImageCacheMeta {
+                                url: key.clone(),
+                                etag: if new_etag.len > 0u64 { new_etag } else { meta.etag.clone() },
+                                last_modified: if new_last_modified.len > 0u64 { new_last_modified } else { meta.last_modified.clone() },
+                                stored_ms: now_ms,
+                                max_age_ms: if new_max_age > 0u64 { new_max_age } else { meta.max_age_ms },
+                                size: meta.size,
+                            }
+                            let _ = write_image_cache_meta(cache_dir.clone(), key.clone(), updated)
+                            let fields = fetch_log_fields(priority, worker_id)
+                            fields.push(" status=304 ms=")
+                            fields.push_u64(elapsed_ms)
+                            image_log(log_dir.clone(), "cache_revalidate", key.clone(), fields)
+                            push_event(evt_q, .Downloaded { key, bytes: body, fetched_ms: now_ms })
+                            continue
+                        }
+                    }
+                }
+                if resp.status < 200u16 || resp.status >= 300u16 {
+                    if cached_meta is .Some(meta) {
+                        if read_image_cache_body(cache_dir.clone(), key.clone(), meta.size) is .Some(body) {
+                            let fields = fetch_log_fields(priority, worker_id)
+                            fields.push(" status=")
+                            fields.push_u64(resp.status.to_u64())
+                            fields.push(" ms=")
+                            fields.push_u64(elapsed_ms)
+                            image_log(log_dir.clone(), "cache_fallback", key.clone(), fields)
+                            push_event(evt_q, .Downloaded { key, bytes: body, fetched_ms: now_ts_ms().to_u64() })
+                            continue
+                        }
+                    }
+                    let fields = fetch_log_fields(priority, worker_id)
+                    fields.push(" status=")
+                    fields.push_u64(resp.status.to_u64())
+                    fields.push(" ms=")
+                    fields.push_u64(elapsed_ms)
+                    image_log(log_dir.clone(), "fetch_fail", key.clone(), fields)
+                    push_event(evt_q, .ImageFailed { key: key.clone() })
+                    continue
+                }
+                let now_ms = now_ts_ms().to_u64()
+                let etag = resp.header("etag") ?? ""
+                let last_modified = resp.header("last-modified") ?? ""
+                let cache_control = resp.header("cache-control") ?? ""
+                let (cacheable, max_age_ms) = parse_cache_control(cache_control.clone())
+                let stored = write_image_cache(cache_dir.clone(), key.clone(), resp.body.view_of(), etag.clone(), last_modified.clone(), max_age_ms, now_ms, cacheable)
+                let cache_fields: str = "stored="
+                cache_fields.push(if stored { "1" } else { "0" })
+                cache_fields.push(" max_age_ms=")
+                cache_fields.push_u64(max_age_ms)
+                cache_fields.push(" etag=")
+                cache_fields.push(if etag.len > 0u64 { "1" } else { "0" })
+                cache_fields.push(" last_modified=")
+                cache_fields.push(if last_modified.len > 0u64 { "1" } else { "0" })
+                image_log(log_dir.clone(), "cache_store", key.clone(), cache_fields)
+                let size = resp.body.len()
+                let fields = fetch_log_fields(priority, worker_id)
+                fields.push(" status=")
+                fields.push_u64(resp.status.to_u64())
+                fields.push(" bytes=")
+                fields.push_u64(size)
+                fields.push(" ms=")
+                fields.push_u64(elapsed_ms)
+                image_log(log_dir.clone(), "fetch_end", key.clone(), fields)
+                push_event(evt_q, .Downloaded { key, bytes: resp.body, fetched_ms: now_ms })
+            },
         }
     }
 }

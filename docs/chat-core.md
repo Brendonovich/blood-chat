@@ -11,7 +11,7 @@ handshake does not complete.
 
 `main.blood` dispatches before opening a window or installing desktop providers.
 `daemon.blood` owns the 50 ms domain tick, IRC logging, writer, metadata,
-four image fetchers and auth worker. The daemon stays alive with zero clients.
+eight image fetchers and auth worker. The daemon stays alive with zero clients.
 It binds after acquiring a nonblocking lifetime lock on the sibling sentinel,
 removing stale sockets only under that lock. Competing starts exit successfully.
 Stop closes clients, flushes persistence and joins workers; blocking upstream
@@ -73,10 +73,10 @@ overwritten slot. The daemon coalesces fetches and sends `Asset { key, serial,
 size }` only to requesters. Clients derive the slot locally, decode at most
 1,048,576 pixels per frame and 8 MiB per animation (up to 32 GIF frames),
 and use existing texture uploads and timing. Stale or invalid files become
-`ImageFailed`. `Image` is local only. Cache indexing resets on restart.
+`ImageFailed`. `Image` is local only. Original encoded images also persist in `data_dir/image-cache` keyed by sha256(URL) with ETag/Last-Modified and Cache-Control max-age metadata; fresh entries serve immediately from disk, and stale entries revalidate in the background with conditional requests.
 
 
-## Protocol v2
+## Protocol v4
 
 `src/protocol.blood` defines two `@derive(std.Json)` enums. The wire uses Blood’s derived JSON encoding. `std.json.encode` and
 `std.json.decode<ClientCommand>` / `std.json.decode<ServerEvent>` are exercised
@@ -84,7 +84,7 @@ by `src/protocol_tests.blood`. The connection supplies its own identity.
 
 | Client command | Server events and semantics |
 | --- | --- |
-| `Hello { version: 2 }` | `Welcome`, then a global snapshot (empty channel) containing `Status`, `ChannelsChanged`, `AccountsChanged`, known account display names and global metadata. Missing, repeated and unsupported handshakes return `Error`. |
+| `Hello { version: 4 }` | `Welcome`, then a global snapshot (empty channel) containing `Status`, `ChannelsChanged`, `AccountsChanged`, known account display names and global metadata. Missing, repeated and unsupported handshakes return `Error`. |
 | `Subscribe { channels }` | Adds watches and replays each requested channel, including existing watches. `SnapshotBegin` → `ChannelState` (room ID, live state, display name, newest history page, `has_older`) → `EmoteSet` / `BadgeSet` batches → `SnapshotEnd`. |
 | `Watch`, `Unwatch`, `Close` | A new watch gets one snapshot. `Message`, `Live` and channel metadata follow in order. Close releases only that connection's watches and pending image interests. Account display updates and global events reach all connected clients. |
 | `History { channel, before_seq, limit }` | For a watched channel, returns `HistoryPage { channel, messages, has_older }` with up to `limit` rows (clamped to 500, default 200) older than `before_seq` (exclusive). The desktop requests the next page when a pane scrolls near the top. |
@@ -93,6 +93,7 @@ by `src/protocol_tests.blood`. The connection supplies its own identity.
 | `SelectAccount`, `SignOut` | `AccountsChanged` or `Removed` carries public login summaries, active login and the public app client ID. Empty active login means no sender. |
 | `AuthStart`, `DeviceStart`, `SubmitToken`, `AuthCancel` | One interactive flow at a time. Only its owner receives `AuthBrowser`, `DeviceCode` or `AuthFail` prompts. Cancel and disconnect suppress late sign-in results. Successful account changes are shared. |
 | `SetRules` | Replace global highlight and ignore lists. Read marks stay local. |
+| `UserProfile { login, channel }` | Fetch optional Twitch profile fields, avatar image URL and statistics through Helix while signed in. Response `UserProfile` carries `profile: Option<UserProfile>`; clients ignore it when the open profile login does not match. Profile image URLs are limited to Twitch's static CDN picture paths. |
 | `RequestImage { key }` | Metadata URLs and native Twitch emote keys go through shared fetch deduplication. Only requesters receive `Asset` references or `ImageFailed`. |
 | `Subscribe` after a gap or `Resync` | Replace rows without replaying notifications or incrementing unread counts. Ignore duplicate sequence numbers. |
 

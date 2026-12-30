@@ -114,8 +114,8 @@ fn reduce_worker(mut s: DaemonState, move ev: UiEvent) -> Option<ServerEvent> {
             if display.len > 0 { s.display_names.insert(std.text.ascii_lower_str(channel.clone()), display.clone()) }
             .Some(.Live { channel, live, display })
         },
-        .Downloaded { key, bytes } => {
-            s.downloads.push(Download { key, bytes })
+        .Downloaded { key, bytes, fetched_ms } => {
+            s.downloads.push(Download { key, bytes, fetched_ms })
             .None
         },
         .Image { key, w, h, frames } => {

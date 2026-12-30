@@ -89,7 +89,7 @@ fn stop_daemon() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.C
     2
 }
 
-fn receive_event(mut io: Wire, line: str, dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+fn receive_event(mut io: Wire, line: str, dir: str, log_dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let ev = try { std.json.decode<ServerEvent>(line)? } catch { _ => return false }
     if !io.ready {
         if ev is .Error {
@@ -103,7 +103,7 @@ fn receive_event(mut io: Wire, line: str, dir: str, box: std.sync.Shared<std.syn
     if ev is .Image { .. } { return false }
     let weight = line.len + 64
     let delivered = if ev is .Asset { key, serial, size } {
-        let image = read_asset(dir, key, serial, size)
+        let image = read_asset(dir, key, serial, size, log_dir.clone())
         if image is .Image { frames, .. } {
             for frame in frames { weight += frame.pixels.len() }
         }
@@ -125,7 +125,7 @@ fn receive_event(mut io: Wire, line: str, dir: str, box: std.sync.Shared<std.syn
     true
 }
 
-fn client_session(fd: std.os.Fd, dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) -> bool
+fn client_session(fd: std.os.Fd, dir: str, log_dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) -> bool
     needs { std.sys.Clock, std.sys.Net, std.sys.Fs } {
     let io = start_wire(now_ns())
     let next_ping = now_ns() + 5000000000
@@ -137,6 +137,11 @@ fn client_session(fd: std.os.Fd, dir: str, box: std.sync.Shared<std.sync.Mutex<M
             std.mem.replace(mut m.outgoing, Vec.new<ClientCommand>())
         }
         for cmd in move cmds {
+            if cmd is .RequestImage { key, priority } {
+                let fields: str = "pri="
+                fields.push(if priority { "1" } else { "0" })
+                image_log(log_dir.clone(), "ipc_send", key.clone(), fields)
+            }
             if !enqueue_line(mut io, std.json.encode(cmd), now) { return false }
         }
         if io.ready && now >= next_ping {
@@ -147,14 +152,14 @@ fn client_session(fd: std.os.Fd, dir: str, box: std.sync.Shared<std.sync.Mutex<M
         let exhausted = false
         for _i in 0..128u64 {
             let line = next_record(mut io, now) ?? { exhausted = true; break }
-            if !receive_event(mut io, line, dir, box, quit) { return false }
+            if !receive_event(mut io, line, dir, log_dir.clone(), box, quit) { return false }
         }
         if !exhausted || io.rx.len() > 0u64 { sleep_ms(1) } else { sleep_ms(10) }
     }
     io.ready
 }
 
-fn ipc_worker(dir: str, path: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>)
+fn ipc_worker(dir: str, path: str, log_dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Clock, LocalHost } {
     let next_spawn: u64 = 0
     let backoff: u64 = 100
@@ -162,7 +167,7 @@ fn ipc_worker(dir: str, path: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>
         if LocalHost.directory(dir) == 1 {
             let conn = connect_local(path)
             if move conn is .Some(fd) {
-                let connected = client_session(fd, dir, box, quit)
+                let connected = client_session(fd, dir, log_dir.clone(), box, quit)
                 std.sys.Net.close_quiet(move fd)
                 let rejected = box.with_mutex { mut m =>
                     let bad = m.rejected

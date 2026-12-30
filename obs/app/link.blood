@@ -23,6 +23,7 @@ fn release_pipe(move p: Pipe) {
 linear struct Job {
     dir: str
     config: str
+    log_dir: str
     pipe: Pipe
 }
 
@@ -36,7 +37,7 @@ fn save_dock(p: Pipe, cfg: str) needs { std.sys.Fs } {
     }
 }
 
-fn dock_session(fd: std.os.Fd, dir: str, cfg: str, p: Pipe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+fn dock_session(fd: std.os.Fd, dir: str, cfg: str, log_dir: str, p: Pipe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let io = start_wire(now_ns())
     let ping = now_ns() + 5000000000
     while !is_quit(p.quit) {
@@ -57,13 +58,13 @@ fn dock_session(fd: std.os.Fd, dir: str, cfg: str, p: Pipe) needs { std.sys.Net,
         if !flush_wire(mut io, fd, now) || !read_wire(mut io, fd, now) { return }
         for _i in 0..64u64 {
             let line = next_record(mut io, now) ?? break
-            if !receive_event(mut io, line, dir, p.box, p.quit) { return }
+            if !receive_event(mut io, line, dir, log_dir.clone(), p.box, p.quit) { return }
         }
         sleep_ms(10)
     }
 }
 
-fn run_link(dir: str, cfg: str, p: Pipe) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Clock, LocalHost } {
+fn run_link(dir: str, cfg: str, log_dir: str, p: Pipe) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Clock, LocalHost } {
     let text = std.sys.Fs.read_text(cat2(cfg, "/settings.json")) ?? ""
     let settings = std.json.decode<Settings>(text) ?? Settings {}
     let saved = std.sys.Fs.read_text(cat2(cfg, "/dock.json")) ?? ""
@@ -74,7 +75,7 @@ fn run_link(dir: str, cfg: str, p: Pipe) needs { std.sys.Fs, std.sys.Net, std.sy
         if LocalHost.directory(dir) == 1 {
             let conn = connect_local(cat2(dir, "/chat"))
             if move conn is .Some(fd) {
-                dock_session(fd, dir, cfg, p)
+                dock_session(fd, dir, cfg, log_dir.clone(), p)
                 std.sys.Net.close_quiet(move fd)
                 p.box.with_mutex { mut m => m = Mailbox { reset: true } }
                 delay = 10
@@ -91,9 +92,9 @@ fn run_link(dir: str, cfg: str, p: Pipe) needs { std.sys.Fs, std.sys.Net, std.sy
 }
 
 fn background(move job: Job) needs { LocalHost, std.sys.Net, std.sys.Fs, std.sys.Clock } {
-    let Job { dir, config, pipe } = move job
+    let Job { dir, config, log_dir, pipe } = move job
     provide { std.sys.Unix.Live } {
-        run_link(dir, config, pipe)
+        run_link(dir, config, log_dir, pipe)
     }
     release_pipe(move pipe)
 }
@@ -112,7 +113,7 @@ fn stop_link(move link: Link) {
 
 fn start_link() -> u64 needs { std.sys.Threads, std.sys.Env, LocalHost, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     let pipe = Pipe { box: std.sync.Shared.new_mutex(Mailbox {}), prefs: std.sync.Shared.new_mutex(Preferences {}), quit: std.sync.Shared.new_atomic<bool>(false) }
-    let job = Job { dir: runtime_dir(), config: config_dir(), pipe: Pipe { box: pipe.box.share(), prefs: pipe.prefs.share(), quit: pipe.quit.share() } }
+    let job = Job { dir: runtime_dir(), config: config_dir(), log_dir: logs_dir(), pipe: Pipe { box: pipe.box.share(), prefs: pipe.prefs.share(), quit: pipe.quit.share() } }
     match std.sys.Thread.spawn(move job, background) {
         .Ok(worker) => {
             match std.hot.try_box_new<Link>(Link { pipe, worker }) {

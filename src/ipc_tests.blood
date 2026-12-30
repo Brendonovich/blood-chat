@@ -43,12 +43,12 @@ test "daemon socket lock stale recovery and private ordered wire" {
         assert enqueue_line(mut tx, std.json.encode(ClientCommand.Send { command_id: 8, expected_login: "ada", channel: "one", text: "yes" }), now)
         assert enqueue_line(mut tx, std.json.encode(ClientCommand.SubmitToken { token: "secret-A", client_id: "public" }), now)
         assert flush_wire(mut tx, a, now)
-        assert server_turn(mut io, b, "test", mut d, w, now, mut stop)
+        assert server_turn(mut io, b, "test", mut d, w, ".".clone(), now, mut stop)
         assert watches(d, "test", "one") && d.auth_owner == "test"
         assert w.send_q.with_mutex { q => q.len() } == 1
         w.evt_q.with_mutex { mut q => q.push(.LoginStarted); q.push(.AuthBrowser { url: "https://example.org" }) }
         tick_core(mut d, w)
-        assert server_turn(mut io, b, "test", mut d, w, now, mut stop)
+        assert server_turn(mut io, b, "test", mut d, w, ".".clone(), now, mut stop)
         assert drain_events(mut d, "other").len() == 0
         let phase: u64 = 0
         for _i in 0..8u64 {
@@ -71,7 +71,7 @@ test "daemon socket lock stale recovery and private ordered wire" {
             if phase == 7 { break }
         }
         std.sys.Net.shutdown_write(a)?
-        assert phase == 7 && !server_turn(mut io, b, "test", mut d, w, now, mut stop)
+        assert phase == 7 && !server_turn(mut io, b, "test", mut d, w, ".".clone(), now, mut stop)
         close_client(mut d, w, "test")
         assert !d.channels.contains("one") && d.auth_owner.len == 0 && d.cancelling_login
     }
@@ -129,11 +129,64 @@ test "asset slot preserves animation and rejects stale generations" {
         let size = bytes.len()
         let d = DaemonState {}
         d.downloads.push(Download { key: "gif", bytes })
-        publish_assets(mut d, dir)
+        publish_assets(mut d, dir, dir.clone())
         assert d.assets.len() == 1 && d.assets[0].serial == 1
-        let image = read_asset(dir, "gif", 1, size)
+        let image = read_asset(dir, "gif", 1, size, dir.clone())
         assert image is .Image { frames, .. } && frames.len() == 2 && frames[0].delay_ms == 50 && frames[1].delay_ms == 100
-        assert read_asset(dir, "gif", 1 + ASSET_SLOTS, size) is .ImageFailed { .. }
+        assert read_asset(dir, "gif", 1 + ASSET_SLOTS, size, dir.clone()) is .ImageFailed { .. }
+    }
+}
+
+test "image cache persists metadata and validates freshness" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let dir = image_cache_dir()
+        let key = "https://cdn/emote"
+        let body: Vec<u8> = [1, 2, 3, 4]
+        assert write_image_cache(dir.clone(), key.clone(), body.view_of(), "\"etag1\"".clone(), "".clone(), 60_000u64, 1_000u64, true)
+        let meta = read_image_cache_meta(dir.clone(), key.clone()) ?? return
+        assert meta.etag == "\"etag1\"" && meta.max_age_ms == 60_000u64 && meta.size == 4u64
+        assert image_cache_is_fresh(meta.clone(), 60_999u64) && !image_cache_is_fresh(meta, 61_001u64)
+        let cached = read_image_cache_body(dir.clone(), key.clone(), 4u64) ?? return
+        assert cached.len() == 4u64 && cached[0] == 1u8
+        assert read_image_cache_meta(dir.clone(), "https://cdn/other".clone()) is .None
+        let (storeable, _) = parse_cache_control("no-store, max-age=60")
+        assert !storeable
+        let (ok, age) = parse_cache_control("public, max-age=3600, immutable")
+        assert ok && age == 3_600_000u64
+    }
+}
+
+test "cached image serves immediately and queues stale revalidation" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Live } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let d = DaemonState {}
+        let w = worker_queues()
+        defer release_workers(move w)
+        hello(mut d, w, "a")
+        let _ = drain_events(mut d, "a")
+        let key = twitch_emote_url("25")
+        let cache_dir = image_cache_dir()
+        let asset_dir = "/home/tester/assets"
+        let log_dir = "/home/tester/logs"
+        ensure_dir(asset_dir.clone())
+        let now = now_ts_ms().to_u64()
+        let body: Vec<u8> = [137, 80, 78, 71]
+        assert write_image_cache(cache_dir.clone(), key.clone(), body.view_of(), "\"e\"".clone(), "".clone(), 60_000u64, now, true)
+        assert try_serve_cached_image(mut d, w, "a", key.clone(), asset_dir.clone(), cache_dir.clone(), log_dir.clone())
+        let evs = drain_events(mut d, "a")
+        assert evs.len() == 1 && evs[0] is .Asset { .. }
+        assert w.img_q.with_mutex { mut q => q.len() } == 0u64
+        // A stale entry still serves from disk immediately, then queues a background refresh.
+        d.assets = []
+        hello(mut d, w, "b")
+        let _ = drain_events(mut d, "b")
+        assert write_image_cache(cache_dir.clone(), key.clone(), body.view_of(), "\"e\"".clone(), "".clone(), 60_000u64, now - 120_000u64, true)
+        assert try_serve_cached_image(mut d, w, "b", key.clone(), asset_dir.clone(), cache_dir.clone(), log_dir.clone())
+        let evs2 = drain_events(mut d, "b")
+        assert evs2.len() == 1 && evs2[0] is .Asset { .. }
+        assert w.img_q.with_mutex { mut q => q.len() } == 1u64
+        assert d.requested_images.contains(key)
     }
 }
 
@@ -161,7 +214,7 @@ test "IPC worker reconnects and replays history before new messages" {
             let link = fork {
                 let m = box.share()
                 let q = quit.share()
-                ipc_worker(dir, path, m, q)
+                ipc_worker(dir, path, dir.clone(), m, q)
                 q.release_atomic()
                 m.release_mutex()
             }
@@ -182,7 +235,7 @@ test "IPC worker reconnects and replays history before new messages" {
                 let stop = false
                 let sent = false
                 while now_ns() < deadline {
-                    if !server_turn(mut peers[0].io, fd, "test", mut d, w, now_ns(), mut stop) { break }
+                    if !server_turn(mut peers[0].io, fd, "test", mut d, w, ".".clone(), now_ns(), mut stop) { break }
                     receive_desktop(mut s, box, mut ready)
                     if ready { send_desktop(mut s, box) }
                     if !sent && watches(d, "test", "forsen") {

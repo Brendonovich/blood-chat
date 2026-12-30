@@ -137,20 +137,24 @@ test "state user window aggregates session activity and tracks live messages" {
     fixture_message(mut s, "forsen", move c)
     open_user_window(mut s, "@BOB", "forsen")
     assert s.user_window.open && s.user_window.login == "bob" && s.user_window.display == "Bob"
-    assert s.user_window.message_count == 2u64 && s.user_window.channel_count == 2u64
-    assert s.user_window.bits == 150u64 && s.user_window.highlights == 2u64
+    // The profile opened from #forsen only keeps that channel's messages.
+    assert s.user_window.message_count == 1u64 && s.user_window.channel_count == 1u64
+    assert s.user_window.bits == 100u64 && s.user_window.highlights == 1u64
     assert s.user_window.first_time == "12:01" && s.user_window.first_channel == "forsen"
-    assert s.user_window.last_time == "12:02" && s.user_window.last_channel == "xqc"
-    assert s.user_window.messages.len() == 2u64
+    assert s.user_window.last_time == "12:01" && s.user_window.last_channel == "forsen"
+    assert s.user_window.messages.len() == 1u64
     assert s.user_window.messages[0u64].text == "first words"
-    assert s.user_window.messages[1u64].text == "second words"
     assert s.user_window.badges.len() == 1u64
-    // Live messages arrive in the open window without reopening it.
+    // Live messages arrive in the open window without reopening it; other channels are ignored.
     let d = test_msg("forsen", "bob", "third words")
     d.display = "Bob".clone()
     d.time = "12:03".clone()
     fixture_message(mut s, "forsen", move d)
-    assert s.user_window.message_count == 3u64 && s.user_window.messages.len() == 3u64
+    let e = test_msg("xqc", "bob", "other channel words")
+    e.display = "Bob".clone()
+    e.time = "12:04".clone()
+    fixture_message(mut s, "xqc", move e)
+    assert s.user_window.message_count == 2u64 && s.user_window.messages.len() == 2u64
     assert s.user_window.last_time == "12:03" && s.user_window.last_channel == "forsen"
     close_user_window(mut s)
     assert !s.user_window.open && s.user_window.messages.len() == 0u64
@@ -164,10 +168,12 @@ test "state user profile features only expose available remote stats and mod act
     assert s.outbox.len() == 1u64 && s.outbox[0u64] is .UserProfile { login: "bob", channel: "forsen" }
     project_event(mut s, .UserProfile { login: "bob".clone(), channel: "forsen".clone(), profile: .Some(UserProfile {
         id: "42".clone(), login: "bob".clone(), display: "Bob".clone(), description: "bio".clone(),
+        profile_image_url: "https://cdn/p.png".clone(),
         broadcaster_type: "affiliate".clone(), created_at: "2015-01-02T03:04:05Z".clone(),
         stats: UserStats { followers: .None, total_chats: .None, views: .Some(123u64) },
     }) })
     assert s.user_window.display == "Bob" && s.user_window.remote_description == "bio"
+    assert s.user_window.remote_image_url == "https://cdn/p.png"
     assert s.user_window.stat_followers is .None && s.user_window.stat_views == .Some(123u64)
     assert !is_user_blocked(s, "bob")
     s.settings.ignores = ["bob".clone()]

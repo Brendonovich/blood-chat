@@ -335,6 +335,46 @@ fn uit_text_rect(scene: ui.Scene<Msg>, needle: str) -> Option<(f32, f32, f32, f3
     .None
 }
 
+fn uit_node_rect(scene: ui.Scene<Msg>, id: ui.Id) -> Option<(f32, f32, f32, f32)> {
+    if scene.slab.v.decl.find(id) is .Some(ix) {
+        let r = scene.slab.laid.target[ix.to_u64()]
+        return .Some((r.x, r.y, r.w, r.h))
+    }
+    .None
+}
+
+test "ui windows topbar puts settings left and clears caption buttons" {
+    // Host-drawn caption buttons (46 x 32 pt each) must fit inside the 36 pt topbar.
+    assert TOPBAR_H >= WINDOWS_CAPTION_BTN_H
+    assert WINDOWS_CAPTION_W == WINDOWS_CAPTION_BTN_W * 3.0f32
+    let f0 = uit_fixture_two_tabs()
+    f0.state.windows_chrome = true
+    let rects = topbar_client_rects(f0.state, 520.0f32, [30.0f32, 30.0f32], false)
+    assert rects.len() == 20u64
+    assert rects[0u64] == 8.0f32 && rects[1u64] == TOPBAR_Y
+    assert rects[1u64] + rects[3u64] <= TOPBAR_H
+    let search_x = rects[16u64]
+    assert search_x + rects[18u64] <= 520.0f32 - WINDOWS_CAPTION_W
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let settings_id = ui.key("root").child("shell").child("topbar").child("settings_btn")
+    let search_id = ui.key("root").child("shell").child("topbar").child("search_btn")
+    let (sx, sy, sw, sh) = uit_node_rect(scene, settings_id) ?? (-1.0f32, -1.0f32, -1.0f32, -1.0f32)
+    let (qx, qy, qw, qh) = uit_node_rect(scene, search_id) ?? (-1.0f32, -1.0f32, -1.0f32, -1.0f32)
+    assert sx < 16.0f32 && sy >= 0.0f32 && sw > 0.0f32 && sh > 0.0f32
+    assert qx + qw <= 520.0f32 - WINDOWS_CAPTION_W && qy >= 0.0f32
+    let tab_x = (uit_text_pos(scene, "forsen") ?? (999.0f32, 0.0f32)).0
+    assert tab_x < 60.0f32
+    let _ = uit_resize(mut scene, mut ctx, 240.0f32, 900.0f32, mut shell)
+    let (csx, csy, _csw, _csh) = uit_node_rect(scene, settings_id) ?? (-1.0f32, -1.0f32, -1.0f32, -1.0f32)
+    assert csx < 16.0f32 && csy >= 0.0f32
+    assert scene.slab.v.decl.find(search_id).is_none()
+    assert uit_has_text(scene, "forsen")
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
 test "ui links render and open on click" {
     let f0 = uit_fixture()
     fixture_message(mut f0.state, "forsen", move uit_msg("bob", "visit https://example.com/foo now"))
@@ -1030,6 +1070,7 @@ test "ui user window renders profile, remote statistics, actions and chat histor
     a.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
     fixture_message(mut f0.state, "forsen", move a)
     let b = uit_msg("bob", "second line")
+    b.channel = "other".clone()
     b.display = "Bob".clone()
     b.time = "12:02".clone()
     b.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
@@ -1045,15 +1086,16 @@ test "ui user window renders profile, remote statistics, actions and chat histor
     let scene = ui.Scene.new<Msg>(420.0f32, 620.0f32)
     let shell = ui.FakeShell {}
     let _ = scene.step_outline_with(ctx, mut shell, ui.OutlineText {}, uit_draw_user)
-    assert uit_has_text(scene, "Profile")
-    assert uit_has_text(scene, "User info")
+    assert uit_has_text(scene, "Bob in forsen")
+    assert !uit_has_text(scene, "Profile")
+    assert !uit_has_text(scene, "User info")
     assert uit_has_text(scene, "Bob")
     assert uit_has_text(scene, "@bob")
     assert uit_has_text(scene, "moderator")
     assert uit_has_text(scene, "Bio line")
     assert uit_has_text(scene, "2015-01-02")
     assert uit_has_text(scene, "Affiliate")
-    assert uit_has_text(scene, "Statistics")
+    assert !uit_has_text(scene, "Statistics")
     assert uit_has_text(scene, "Followers")
     assert uit_has_text(scene, "42")
     assert uit_has_text(scene, "Total chats")
@@ -1061,12 +1103,13 @@ test "ui user window renders profile, remote statistics, actions and chat histor
     assert uit_has_text(scene, "Views")
     assert uit_has_text(scene, "1234")
     assert !uit_has_text(scene, "Highlights")
-    assert uit_has_text(scene, "Actions")
+    assert !uit_has_text(scene, "Actions")
     assert uit_has_text(scene, "Block")
     assert !uit_has_text(scene, "Timeout 10m")
-    assert uit_has_text(scene, "Chat history")
+    assert !uit_has_text(scene, "Chat history")
     assert uit_has_text(scene, "hello from the session")
-    assert uit_has_text(scene, "second line")
+    assert !uit_has_text(scene, "#forsen")
+    assert !uit_has_text(scene, "second line")
     // Broadcaster/mod permissions expose moderation actions in the same pane.
     let f = std.hot.box_take<UiFixture>(ctx)
     f.state.active_login = "forsen".clone()

@@ -172,6 +172,12 @@ fn begin_login(mut d: DaemonState, w: WorkerQueues, i: u64, move cmd: AuthCmd) {
     w.auth_q.with_mutex { mut q => q.push(.LoginBoundary); q.push(move cmd) }
 }
 
+fn image_key_allowed(d: DaemonState, key: str) -> bool {
+    let native = key.starts_with("https://static-cdn.jtvnw.net/emoticons/v2/")
+    let profile_pic = key.starts_with("https://static-cdn.jtvnw.net/jtv_user_pictures/") || key.starts_with("https://static-cdn.jtvnw.net/user-default-pictures")
+    native || profile_pic || d.asset_keys.contains(key)
+}
+
 fn handle_command(mut d: DaemonState, w: WorkerQueues, id: str, move cmd: ClientCommand) {
     if id.len == 0 { return }
     if cmd is .Close { close_client(mut d, w, id); return }
@@ -299,21 +305,22 @@ fn handle_command(mut d: DaemonState, w: WorkerQueues, id: str, move cmd: Client
                 d.clients[i].inbox.push(.UserProfile { login: low, channel: ch, profile: .None })
             }
         },
-        .RequestImage { key } => {
+        .RequestImage { key, priority } => {
             for asset in d.assets {
                 if asset.key == key {
                     d.clients[i].inbox.push(.Asset { key: key.clone(), serial: asset.serial, size: asset.size })
                     return
                 }
             }
-            let native = key.starts_with("https://static-cdn.jtvnw.net/emoticons/v2/")
-            if (!native && !d.asset_keys.contains(key)) || d.failed_images.contains(key) {
+            if !image_key_allowed(d, key.clone()) || d.failed_images.contains(key) {
                 d.clients[i].inbox.push(.ImageFailed { key })
                 return
             }
             d.clients[i].images.insert(key.clone())
             if begin_image_fetch(mut d, key) {
-                w.img_q.with_mutex { mut q => q.push(.Fetch { key: key.clone(), url: key.clone() }) }
+                queue_image_fetch(w.img_q, key.clone(), key, priority)
+            } else if priority {
+                promote_image_fetch(w.img_q, key)
             }
         },
     }

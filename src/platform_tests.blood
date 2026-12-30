@@ -72,12 +72,18 @@ test "persistence saves and restores window geometry" {
 
 test "desktop window spec restores saved geometry before opening" {
     let g = WindowGeometry { x: 120.0f32, y: 88.0f32, w: 480.0f32, h: 700.0f32, has_origin: true }
-    let spec = main_window_spec(g)
+    let spec = main_window_spec_for(g, false)
     assert spec.kind == .Standard {
         initial_size: ui.Size.new(480.0f32, 700.0f32),
         initial_origin: .Some(ui.app.Point.new(120.0f32, 88.0f32)),
     }
-    let fresh = main_window_spec(WindowGeometry.defaults())
+    let unified = main_window_spec_for(g, true)
+    assert unified.kind == .Standard {
+        initial_size: ui.Size.new(480.0f32, 700.0f32),
+        initial_origin: .Some(ui.app.Point.new(120.0f32, 88.0f32)),
+        toolbar: .Unified {},
+    }
+    let fresh = main_window_spec_for(WindowGeometry.defaults(), false)
     assert fresh.kind == .Standard {
         initial_size: ui.Size.new(WINDOW_DEFAULT_W, WINDOW_DEFAULT_H),
         initial_origin: .None,

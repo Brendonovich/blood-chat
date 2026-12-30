@@ -2,7 +2,7 @@ namespace blood_chat
 
 // Version is negotiated once per connection. Client identity belongs to the
 // connection, never to a caller-supplied field in a command.
-pub const PROTOCOL_VERSION: u32 = 2u32
+pub const PROTOCOL_VERSION: u32 = 4u32
 
 // Initial channel snapshots carry only the newest page; older pages are requested on demand.
 pub const HISTORY_PAGE: u64 = 200u64
@@ -27,7 +27,7 @@ pub enum ClientCommand {
     SubmitToken { client_id: str, token: str }
     SetRules { highlights: Vec<str>, ignores: Vec<str> }
     UserProfile { login: str, channel: str }
-    RequestImage { key: str }
+    RequestImage { key: str, priority: bool }
     Close
     Stop
     Ping
@@ -52,6 +52,7 @@ pub struct UserProfile {
     login: str
     display: str
     description: str
+    profile_image_url: str
     broadcaster_type: str
     created_at: str
     stats: UserStats

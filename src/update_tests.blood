@@ -506,6 +506,58 @@ test "update requests older history once the loaded window is at the top" {
     assert s.outbox.len() == 1u64
 }
 
+test "update marks on-screen images as priority and upgrades pending preloads" {
+    let (_, s) = ut_state(false)
+    s.tabs = [TabState { panes: [PaneState { channel: "forsen".clone() }], active: 0u64 }]
+    s.active_tab = 0u64
+    s.meta.emotes_global_bttv.insert("Kappa".clone(), EmoteDef { code: "Kappa".clone(), url: "https://cdn/global-kappa".clone() })
+    // Fill preload slots first, then put Kappa on screen.
+    s.outbox = []
+    request_needed_images(mut s)
+    assert s.outbox.len() == 1u64 && s.preloading_images.len() == 1u64
+    if s.outbox[0u64] is .RequestImage { key, priority } {
+        assert key == "https://cdn/global-kappa" && !priority
+    }
+    s.outbox = []
+    fixture_message(mut s, "forsen", ut_msg("forsen", "bob", "Kappa"))
+    request_needed_images(mut s)
+    // The pending preload is promoted once as a priority request.
+    assert s.outbox.len() == 1u64
+    if s.outbox[0u64] is .RequestImage { key, priority } {
+        assert key == "https://cdn/global-kappa" && priority
+    }
+    s.outbox = []
+    request_needed_images(mut s)
+    assert s.outbox.len() == 0u64
+}
+
+test "worker image queue serves priority fetches before preloads and can promote" {
+    let q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
+    defer q.release_mutex()
+    queue_image_fetch(q, "pre1".clone(), "pre1".clone(), false)
+    queue_image_fetch(q, "pre2".clone(), "pre2".clone(), false)
+    queue_image_fetch(q, "vis1".clone(), "vis1".clone(), true)
+    queue_image_fetch(q, "vis2".clone(), "vis2".clone(), true)
+    let first = pop_image_cmd(q) ?? ImageCmd.Quit
+    let first_ok = false
+    if first is ImageCmd.Fetch { key, priority, .. } { first_ok = key == "vis1" && priority }
+    assert first_ok
+    promote_image_fetch(q, "pre2".clone())
+    let second = pop_image_cmd(q) ?? ImageCmd.Quit
+    let second_ok = false
+    if second is ImageCmd.Fetch { key, priority, .. } { second_ok = key == "vis2" && priority }
+    assert second_ok
+    let third = pop_image_cmd(q) ?? ImageCmd.Quit
+    let third_ok = false
+    if third is ImageCmd.Fetch { key, priority, .. } { third_ok = key == "pre2" && priority }
+    assert third_ok
+    let fourth = pop_image_cmd(q) ?? ImageCmd.Quit
+    let fourth_ok = false
+    if fourth is ImageCmd.Fetch { key, priority, .. } { fourth_ok = key == "pre1" && !priority }
+    assert fourth_ok
+    assert pop_image_cmd(q) is .None
+}
+
 test "update preloads available chat emotes and skips other channels sub emotes" {
     let (_, s) = ut_state(false)
     s.tabs = [TabState { panes: [PaneState { channel: "forsen".clone() }], active: 0u64 }]
@@ -533,7 +585,10 @@ test "update preloads available chat emotes and skips other channels sub emotes"
     request_needed_images(mut s)
     assert s.outbox.len() == PRELOAD_MAX_INFLIGHT && s.preloading_images.len() == PRELOAD_MAX_INFLIGHT
     let first = ""
-    if s.outbox[0u64] is .RequestImage { key } { first = key.clone() }
+    if s.outbox[0u64] is .RequestImage { key, .. } { first = key.clone() }
+    let preload_has_priority = false
+    for cmd in s.outbox { if cmd is .RequestImage { priority, .. } { if priority { preload_has_priority = true } } }
+    assert !preload_has_priority
     assert first.len > 0u64
     s.outbox = []
     project_event(mut s, .ImageFailed { key: first.clone() })

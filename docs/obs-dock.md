@@ -83,7 +83,7 @@ show only five OBS module entry points.
   JSON, file reads/writes and image decoding. It uses the same UID check,
   framing, bounded mailboxes, heartbeat and generation-checked asset cache
   as the desktop. The dock uploads its own textures. See [chat-core.md](chat-core.md)
-  for protocol v2 and daemon ownership. Reconnect clears stale projection
+  for protocol v4 and daemon ownership. Reconnect clears stale projection
   data and outstanding commands, replays the global snapshot, then watches
   open panes. A queued send carries the active login and command ID; a lost
   acknowledgement never causes an automatic retry.

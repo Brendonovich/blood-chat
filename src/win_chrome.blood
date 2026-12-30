@@ -1,0 +1,6 @@
+namespace blood_chat
+
+/// Native Windows unified-titlebar adjustments for the custom title strip.
+shareable extern service WinChrome {
+    fn set_titlebar(host: u64, height_pt: f32, rects: [f32]) -> u32 = "bc_win_set_titlebar"
+}

@@ -8,6 +8,7 @@ const MAX_ASSET: u64 = 2000000
 struct Download {
     key: str
     bytes: Vec<u8>
+    fetched_ms: u64 = 0u64
 }
 
 struct AssetRef {
@@ -16,24 +17,137 @@ struct AssetRef {
     size: u64
 }
 
+@derive(std.Json)
+struct ImageCacheMeta {
+    url: str
+    etag: str = ""
+    last_modified: str = ""
+    stored_ms: u64 = 0u64
+    max_age_ms: u64 = 0u64
+    size: u64 = 0u64
+}
+
 fn asset_path(dir: str, serial: u64) -> str {
     cat2(dir, "/asset-${serial % ASSET_SLOTS}")
 }
 
-fn publish_assets(mut d: DaemonState, dir: str) needs { std.sys.Fs } {
+/// Persistent HTTP cache directory for original encoded emote/badge images.
+fn image_cache_dir() -> str needs { std.sys.Env } {
+    cat2(data_dir(), "/image-cache")
+}
+
+fn image_cache_id(key: str) -> str {
+    let b: Vec<u8> = std.bytes.of_str(key)
+    let digest: [u8; 32] = std.crypto.sha256(b.view_of())
+    std.enc.hex_32(digest)
+}
+
+fn image_cache_body_path(dir: str, key: str) -> str {
+    cat2(cat2(dir, "/"), cat2(image_cache_id(key), ".bin"))
+}
+
+fn image_cache_meta_path(dir: str, key: str) -> str {
+    cat2(cat2(dir, "/"), cat2(image_cache_id(key), ".meta"))
+}
+
+/// Parse Cache-Control into (cacheable, max-age in ms).
+fn parse_cache_control(value: str) -> (bool, u64) {
+    let cacheable = true
+    let max_age_ms: u64 = 0u64
+    let lower = std.text.ascii_lower_str(value.clone())
+    for part in lower.split(",") {
+        let p = std.text.trim(part.clone())
+        if p == "no-store" {
+            cacheable = false
+        } else if p.starts_with("max-age=") {
+            let raw = p[8u64..p.len()].clone()
+            let secs = std.num.parse_u64(raw) ?? 0u64
+            max_age_ms = if secs > 18_000_000_000_000u64 { 0xFFFF_FFFF_FFFF_FFFFu64 } else { secs * 1000u64 }
+        }
+    }
+    (cacheable, max_age_ms)
+}
+
+fn image_cache_is_fresh(meta: ImageCacheMeta, now_ms: u64) -> bool {
+    if meta.max_age_ms == 0u64 || meta.stored_ms == 0u64 || now_ms < meta.stored_ms { return false }
+    now_ms - meta.stored_ms <= meta.max_age_ms
+}
+
+fn read_image_cache_meta(dir: str, key: str) -> Option<ImageCacheMeta> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(image_cache_meta_path(dir.clone(), key.clone()))? } catch { _ => return .None }
+    let meta = try { std.json.decode<ImageCacheMeta>(text)? } catch { _ => return .None }
+    if meta.url != key || meta.size == 0u64 || meta.size > MAX_ASSET { return .None }
+    let st = try { std.sys.Fs.stat(image_cache_body_path(dir, key))? } catch { _ => return .None }
+    if st.len != meta.size { return .None }
+    .Some(meta)
+}
+
+fn read_image_cache_body(dir: str, key: str, size: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if size == 0u64 || size > MAX_ASSET { return .None }
+    let body = try { std.sys.Fs.read(image_cache_body_path(dir, key))? } catch { _ => return .None }
+    if body.len() != size { return .None }
+    .Some(body)
+}
+
+fn write_image_cache_meta(dir: str, key: str, meta: ImageCacheMeta) -> bool needs { std.sys.Fs } {
+    ensure_dir(dir.clone())
+    let text = std.json.encode(meta)
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    write_private_bytes(image_cache_meta_path(dir, key), bytes.view_of())
+}
+
+fn write_image_cache(dir: str, key: str, bytes: [u8], etag: str, last_modified: str, max_age_ms: u64, stored_ms: u64, cacheable: bool) -> bool needs { std.sys.Fs } {
+    if !cacheable || bytes.len == 0u64 || bytes.len > MAX_ASSET { return false }
+    if etag.len == 0u64 && last_modified.len == 0u64 && max_age_ms == 0u64 { return false }
+    ensure_dir(dir.clone())
+    if !write_private_bytes(image_cache_body_path(dir.clone(), key.clone()), bytes) { return false }
+    let meta = ImageCacheMeta {
+        url: key.clone(), etag: etag.clone(), last_modified: last_modified.clone(),
+        stored_ms, max_age_ms, size: bytes.len,
+    }
+    write_image_cache_meta(dir, key, meta)
+}
+
+fn store_asset_bytes(mut d: DaemonState, dir: str, key: str, bytes: Vec<u8>, log_dir: str, source: str, wait_ms: u64) -> Option<(u64, u64)> needs { std.sys.Fs, std.sys.Clock } {
+    let started_ns = now_ns()
+    d.asset_serial += 1
+    let serial = d.asset_serial
+    let size = bytes.len()
+    let content = std.bytes.Bytes.with_capacity(size + 32)
+    content.push_bytes("${serial}\n")
+    content.push_bytes(bytes.view_of())
+    if d.assets.len() == ASSET_SLOTS { let _ = try d.assets.remove(0) }
+    if size > 0 && size <= MAX_ASSET && write_private_bytes(asset_path(dir, serial), content.view_of()) {
+        d.assets.push(AssetRef { key: key.clone(), serial, size })
+        let fields: str = "bytes="
+        fields.push_u64(size)
+        fields.push(" serial=")
+        fields.push_u64(serial)
+        fields.push(" write_ms=")
+        fields.push_u64(ms_since(started_ns))
+        fields.push(" wait_ms=")
+        fields.push_u64(wait_ms)
+        fields.push(" src=")
+        fields.push(source.clone())
+        image_log(log_dir.clone(), "asset_stored", key.clone(), fields)
+        return .Some((serial, size))
+    }
+    let fields: str = "bytes="
+    fields.push_u64(size)
+    image_log(log_dir.clone(), "asset_fail", key.clone(), fields)
+    .None
+}
+
+fn publish_assets(mut d: DaemonState, dir: str, log_dir: str) needs { std.sys.Fs, std.sys.Clock } {
     let downloads = std.mem.replace(mut d.downloads, Vec.new<Download>())
     for item in move downloads {
         let key = item.key
         let _ = d.requested_images.remove(key.clone())
-        d.asset_serial += 1
-        let serial = d.asset_serial
-        let size = item.bytes.len()
-        let content = std.bytes.Bytes.with_capacity(size + 32)
-        content.push_bytes("${serial}\n")
-        content.push_bytes(item.bytes.view_of())
-        if d.assets.len() == ASSET_SLOTS { let _ = try d.assets.remove(0) }
-        if size > 0 && size <= MAX_ASSET && write_private_bytes(asset_path(dir, serial), content.view_of()) {
-            d.assets.push(AssetRef { key: key.clone(), serial, size })
+        let now_ms = now_ts_ms().to_u64()
+        let wait_ms = if item.fetched_ms > 0u64 && now_ms >= item.fetched_ms { now_ms - item.fetched_ms } else { 0u64 }
+        let stored = store_asset_bytes(mut d, dir.clone(), key.clone(), item.bytes, log_dir.clone(), "net", wait_ms)
+        if stored is .Some(pair) {
+            let (serial, size) = pair
             route(mut d, .Asset { key, serial, size })
         } else {
             route(mut d, .ImageFailed { key })
@@ -41,22 +155,95 @@ fn publish_assets(mut d: DaemonState, dir: str) needs { std.sys.Fs } {
     }
 }
 
-fn read_asset(dir: str, key: str, serial: u64, size: u64) -> ServerEvent needs { std.sys.Fs } {
+/// Serve a persistent disk-cache hit immediately, without waiting for a network worker.
+/// If the entry is stale, queue a background conditional revalidation (ETag/Last-Modified).
+fn try_serve_cached_image(mut d: DaemonState, w: WorkerQueues, client_id: str, key: str, asset_dir: str, cache_dir: str, log_dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if d.failed_images.contains(key.clone()) { return false }
+    if !image_key_allowed(d, key.clone()) { return false }
+    for asset in d.assets { if asset.key == key { return false } }
+    let ci = match feed_index(d, client_id) {
+        .Some(i) => i,
+        .None => return false,
+    }
+    let meta = match read_image_cache_meta(cache_dir.clone(), key.clone()) {
+        .Some(meta) => meta,
+        .None => return false,
+    }
+    let body = match read_image_cache_body(cache_dir.clone(), key.clone(), meta.size) {
+        .Some(body) => body,
+        .None => return false,
+    }
+    let now_ms = now_ts_ms().to_u64()
+    let fresh = image_cache_is_fresh(meta.clone(), now_ms)
+    let age_ms = if now_ms >= meta.stored_ms { now_ms - meta.stored_ms } else { 0u64 }
+    d.clients[ci].images.insert(key.clone())
+    let stored = store_asset_bytes(mut d, asset_dir, key.clone(), body, log_dir.clone(), "cache", 0u64)
+    if stored is .Some(pair) {
+        let (serial, size) = pair
+        let fields: str = "bytes="
+        fields.push_u64(size)
+        fields.push(" age_ms=")
+        fields.push_u64(age_ms)
+        fields.push(" fresh=")
+        fields.push(if fresh { "1" } else { "0" })
+        fields.push(" etag=")
+        fields.push(if meta.etag.len > 0u64 { "1" } else { "0" })
+        image_log(log_dir.clone(), "cache_hit", key.clone(), fields)
+        if !fresh && begin_image_fetch(mut d, key.clone()) {
+            queue_image_fetch(w.img_q, key.clone(), key.clone(), false)
+        }
+        route(mut d, .Asset { key: key.clone(), serial, size })
+        return true
+    }
+    let _ = d.clients[ci].images.remove(key)
+    false
+}
+
+fn read_asset(dir: str, key: str, serial: u64, size: u64, log_dir: str) -> ServerEvent needs { std.sys.Fs, std.sys.Clock } {
     let failed = ServerEvent.ImageFailed { key: key.clone() }
-    if size == 0 || size > MAX_ASSET { return failed }
+    let total_started = now_ns()
+    if size == 0 || size > MAX_ASSET {
+        image_log(log_dir.clone(), "asset_read_fail", key.clone(), "reason=size")
+        return failed
+    }
     let path = asset_path(dir, serial)
     let header = "${serial}\n"
-    let stat = try { std.sys.Fs.stat(path)? } catch { _ => return failed }
-    if stat.len != size + header.len { return failed }
-    let content = try { std.sys.Fs.read(path)? } catch { _ => return failed }
-    if content.len() != stat.len { return failed }
-    for i in 0..header.len {
-        if content[i] != header.byte(i) { return failed }
+    let stat = try { std.sys.Fs.stat(path)? } catch { _ => { image_log(log_dir.clone(), "asset_read_fail", key.clone(), "reason=stat"); return failed } }
+    if stat.len != size + header.len {
+        image_log(log_dir.clone(), "asset_read_fail", key.clone(), "reason=truncated")
+        return failed
     }
+    let content = try { std.sys.Fs.read(path)? } catch { _ => { image_log(log_dir.clone(), "asset_read_fail", key.clone(), "reason=read"); return failed } }
+    if content.len() != stat.len {
+        image_log(log_dir.clone(), "asset_read_fail", key.clone(), "reason=short_read")
+        return failed
+    }
+    for i in 0..header.len {
+        if content[i] != header.byte(i) {
+            image_log(log_dir.clone(), "asset_read_fail", key.clone(), "reason=stale_serial")
+            return failed
+        }
+    }
+    let read_ms = ms_since(total_started)
+    let decode_started = now_ns()
     let body = content.view_of()[header.len..content.len()].to_vec()
     if decode_frames(body) is .Some(pair) {
         let (w, h, frames) = pair
+        let fields: str = "bytes="
+        fields.push_u64(size)
+        fields.push(" serial=")
+        fields.push_u64(serial)
+        fields.push(" read_ms=")
+        fields.push_u64(read_ms)
+        fields.push(" decode_ms=")
+        fields.push_u64(ms_since(decode_started))
+        fields.push(" frames=")
+        fields.push_u64(frames.len())
+        fields.push(" total_ms=")
+        fields.push_u64(ms_since(total_started))
+        image_log(log_dir.clone(), "asset_decoded", key.clone(), fields)
         return .Image { key: key.clone(), w, h, frames }
     }
+    image_log(log_dir.clone(), "asset_read_fail", key.clone(), "reason=decode")
     failed
 }

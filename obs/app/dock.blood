@@ -395,6 +395,10 @@ fn ensure_scale(mut d: Dock, scale: u32) -> bool needs { ui.WindowHost } {
     if scale == d.scale { return true }
     d.runner.close()
     d.state.images = Map.new<str, EmoteImage>()
+    d.state.user_images = []
+    d.state.user_images_profile = ""
+    d.state.user_window.avatar_id = ui.ImageId.none()
+    d.state.user_window.avatar_url = ""
     let backing = if scale == 1 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
     d.runner = ui.app.Runner.open_headless<AppWin, Msg>(backing)
     d.scale = scale
@@ -413,7 +417,7 @@ fn install_fonts(mut d: Dock) needs { ui.WindowHost } {
     d.runner.set_fonts(move fonts)
 }
 
-fn render(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 needs { ui.WindowHost, std.sys.Clock } {
+fn render(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if d.dir.len == 0 || w < 10 || h < 10 || w > 8192 || h > 8192 || (scale != 1 && scale != 2) { return -2 }
     if dst.len != w.to_u64() * h.to_u64() * scale.to_u64() * scale.to_u64() * 4 { return -2 }
     drain_dock(mut d, p)
@@ -468,9 +472,14 @@ fn render(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i3
     submit_dock(mut d, p)
     d.runner.invalidate(AppWin.Main)
     if !turn(mut d) { return -5 }
+    if d.state.user_window.open {
+        let avatar_changed = sync_user_avatar_image(mut d.state, mut d.runner)
+        let history_changed = sync_user_history_images(mut d.state, mut d.runner)
+        if avatar_changed || history_changed { d.user_dirty = true }
+    }
     if ui.WindowHost.read_pixels(target, mut dst) != dst.len() { return -6 }
     d.dirty = false
-    if d.state.user_window.open && d.state.user_revision != d.user_rev {
+    if d.state.user_window.open && (d.state.user_revision != d.user_rev || d.user_dirty) {
         d.user_dirty = true
         d.user_rev = d.state.user_revision
     } else if !d.state.user_window.open {
@@ -480,7 +489,7 @@ fn render(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i3
     1
 }
 
-fn render_user(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 needs { ui.WindowHost, std.sys.Clock } {
+fn render_user(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if d.dir.len == 0 || w < 10 || h < 10 || w > 8192 || h > 8192 || (scale != 1 && scale != 2) { return -2 }
     if dst.len != w.to_u64() * h.to_u64() * scale.to_u64() * scale.to_u64() * 4 { return -2 }
     drain_dock(mut d, p)
@@ -571,7 +580,7 @@ pub fn user_event(id: u64, kind: u32, mods: u32, a: i32, b: i32) -> i32 {
 pub fn user_frame(id: u64, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 {
     let .Some(d) = std.hot.try_box_take<Dock>(id) else { return -1 }
     let link = std.hot.box_take<Link>(d.link)
-    let result = provide { ui.WindowHost, std.sys.Clock.Live } { render_user(mut d, link.pipe, w, h, scale, mut dst) }
+    let result = provide { ui.WindowHost, std.sys.Host } { render_user(mut d, link.pipe, w, h, scale, mut dst) }
     std.hot.box_put<Link>(d.link, move link)
     std.hot.box_put<Dock>(id, move d)
     result
@@ -581,7 +590,7 @@ pub fn user_frame(id: u64, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 {
 pub fn frame(id: u64, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 {
     let .Some(d) = std.hot.try_box_take<Dock>(id) else { return -1 }
     let link = std.hot.box_take<Link>(d.link)
-    let result = provide { ui.WindowHost, std.sys.Clock.Live } { render(mut d, link.pipe, w, h, scale, mut dst) }
+    let result = provide { ui.WindowHost, std.sys.Host } { render(mut d, link.pipe, w, h, scale, mut dst) }
     std.hot.box_put<Link>(d.link, move link)
     std.hot.box_put<Dock>(id, move d)
     result
