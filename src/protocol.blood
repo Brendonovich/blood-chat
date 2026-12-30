@@ -1,0 +1,73 @@
+namespace blood_chat
+
+// Version is negotiated once per connection. Client identity belongs to the
+// connection, never to a caller-supplied field in a command.
+pub const PROTOCOL_VERSION: u32 = 2u32
+
+// Initial channel snapshots carry only the newest page; older pages are requested on demand.
+pub const HISTORY_PAGE: u64 = 200u64
+pub const HISTORY_MAX_PAGE: u64 = 500u64
+
+@derive(std.Json)
+pub enum ClientCommand {
+    Hello { version: u32 }
+    Subscribe { channels: Vec<str> }
+    Watch { channel: str }
+    Unwatch { channel: str }
+    History { channel: str, before_seq: u64, limit: u64 }
+    Join { channel: str }
+    Leave { channel: str }
+    Send { command_id: u64, expected_login: str, channel: str, text: str }
+    SelectAccount { login: str }
+    SignOut { login: str }
+    AuthStart { client_id: str }
+    DeviceStart { client_id: str }
+    AuthCancel
+    // Sensitive, inbound only. Never log, persist or echo command payloads.
+    SubmitToken { client_id: str, token: str }
+    SetRules { highlights: Vec<str>, ignores: Vec<str> }
+    RequestImage { key: str }
+    Close
+    Stop
+    Ping
+}
+
+@derive(std.Json)
+pub struct FrameData {
+    pixels: Vec<u8>
+    delay_ms: u32
+}
+
+@derive(std.Json)
+pub struct PublicAccount {
+    login: str
+}
+
+@derive(std.Json)
+pub enum ServerEvent {
+    Pong
+    Rules { highlights: Vec<str>, ignores: Vec<str> }
+    Asset { key: str, serial: u64, size: u64 }
+    Welcome { version: u32 }
+    ChannelsChanged { joined: Vec<str> }
+    SnapshotBegin { channel: str }
+    ChannelState { channel: str, room_id: str, live: bool, display: str, history: Vec<ChatMessage>, has_older: bool }
+    HistoryPage { channel: str, messages: Vec<ChatMessage>, has_older: bool }
+    SnapshotEnd { channel: str }
+    SendQueued { command_id: u64 }
+    Error { command_id: u64, message: str }
+    Resync { channel: str }
+    Message { msg: ChatMessage }
+    Status { text: str, online: bool }
+    EmoteSet { channel: str, provider: u8, scope: u8, emotes: Vec<EmoteDef> }
+    BadgeSet { channel: str, badges: Vec<BadgeDef> }
+    Live { channel: str, live: bool, display: str }
+    Image { key: str, w: u32, h: u32, frames: Vec<FrameData> }
+    ImageFailed { key: str }
+    AccountsChanged { accounts: Vec<PublicAccount>, active: str, client_id: str, reset_badges: bool, reset_emotes: bool, validated: bool }
+    Removed { login: str, message: str, accounts: Vec<PublicAccount>, active: str, client_id: str }
+    AuthBrowser { url: str }
+    AuthFail { message: str }
+    DeviceCode { user_code: str, verification_uri: str }
+}
+

@@ -1,54 +1,134 @@
 namespace blood_chat
 
+/// How a chat pane is vertically anchored. Bottom follows the newest message; Message pins a
+/// specific message row (by channel sequence number) at an offset from the viewport top so
+/// new messages and layout changes cannot move what the user is reading.
+@derive(Copy, Show)
+pub enum ChatAnchor {
+    Bottom
+    Message { seq: u64, offset: f32 }
+}
+
+/// An in-flight smooth scroll toward a message anchor. The spring keeps its current position and
+/// velocity when interrupted/retargeted, and any user scroll cancels it in place.
+@derive(Copy, Show)
+pub struct ChatScrollAnim {
+    target: ChatAnchor = ChatAnchor.Bottom
+    value: motion.Value = motion.Value { x: 0.0, v: 0.0, to: 0.0 }
+    spring: motion.Spring = motion.Spring { duration: 0.28, bounce: 0.0 }
+}
+
+/// Slide/fade progress for the floating return-to-bottom button.
+@derive(Copy, Show)
+pub struct ChatJumpAnim {
+    value: motion.Value = motion.Value { x: 0.0, v: 0.0, to: 0.0 }
+    spring: motion.Spring = motion.Spring { duration: 0.18, bounce: 0.0 }
+}
+
 @derive(Copy, Eq, Show)
-pub enum Modal { None, Settings, Account, Search, ChannelPicker, Emotes }
+pub enum Modal { None, Settings, Search, ChannelPicker, Emotes }
 
-pub const MSG_CHAT: u8 = 0u8
-pub const MSG_ACTION: u8 = 1u8
-pub const MSG_SYSTEM: u8 = 2u8
-pub const MSG_ACCENT: u8 = 3u8
+// Hover card kinds and collected payload.
+pub const HOVER_NONE: u8 = 0u8
+pub const HOVER_USER: u8 = 1u8
+pub const HOVER_BADGE: u8 = 2u8
+pub const HOVER_EMOTE: u8 = 3u8
 
-pub struct ChatMessage {
-    seq: u64
-    id: str
-    channel: str
-    author: str
-    display: str
-    color: u32
-    badges: Vec<Badge>
-    text: str
-    emotes: str
-    time: str
-    kind: u8 = MSG_CHAT
-    highlight: bool = false
-    mention: bool = false
-    first_msg: bool = false
-    bits: u64 = 0u64
+pub const HOVER_TIP_HIDDEN: u8 = 0u8
+pub const HOVER_TIP_WAIT: u8 = 1u8
+pub const HOVER_TIP_SHOWN: u8 = 2u8
+pub const HOVER_TIP_HOLD: u8 = 3u8
+pub const HOVER_TIP_OUT: u8 = 4u8
+
+pub const HOVER_TIP_DELAY_MS: u64 = 120u64
+pub const HOVER_TIP_LINGER_MS: u64 = 120u64
+// Three 50 ms ticks (100-150 ms wall time regardless of tick phase) so the 90 ms exit spring
+// finishes before the tooltip window hides.
+pub const HOVER_TIP_OUT_MS: u64 = 140u64
+pub const HOVER_TICK_MS: u64 = 50u64
+
+pub struct HoverCard {
+    kind: u8 = HOVER_NONE
+    pointer: bool = false
+    key: str = ""
+    title: str = ""
+    subtitle: str = ""
+    url: str = ""
+    color: u32 = 0u32
+    x: f32 = 0.0f32
+    y: f32 = 0.0f32
+    row_h: f32 = 0.0f32
+    origin_x: f32 = 0.0f32
+    origin_y: f32 = 0.0f32
+    chat_w: f32 = 0.0f32
+    chat_h: f32 = 0.0f32
+    title_w: f32 = 0.0f32
+    sub_w: f32 = 0.0f32
+    tab: u64 = 0u64
+    pane: u64 = 0u64
+}
+
+pub struct HoverTip {
+    phase: u8 = HOVER_TIP_HIDDEN
+    elapsed_ms: u64 = 0u64
+    card: HoverCard = HoverCard {}
+}
+
+/// Geometry and per-window texture slot for the desktop's dedicated tooltip `OverlayHud` window.
+pub struct TooltipWin {
+    visible: bool = false
+    pointer_inside: bool = true
+    origin_x: f32 = 0.0f32
+    origin_y: f32 = 0.0f32
+    win_w: f32 = 160.0f32
+    win_h: f32 = 80.0f32
+    card_w: f32 = 120.0f32
+    card_h: f32 = 40.0f32
+    on_left: bool = false
+    below_side: bool = false
+    last_key: str = ""
+    last_phase: u8 = HOVER_TIP_HIDDEN
+    img_url: str = ""
+    img_id: ui.ImageId = ui.ImageId.none()
+    img_frame: u64 = 0u64
 }
 
 pub struct ChannelState {
     messages: Vec<ChatMessage> = []
-    next_seq: u64 = 1u64
-    room_id: str = ""
     unread: u64 = 0u64
     unread_hl: u64 = 0u64
+    live: bool = false
+    // True while the daemon retains messages older than the first loaded row.
+    has_older: bool = false
+    loading_older: bool = false
 }
 
 pub struct PaneState {
     channel: str
     paused: bool = false
     paused_seq: u64 = 0u64
+    chat_anchor: ChatAnchor = ChatAnchor.Bottom
+    chat_scroll_anim: Option<ChatScrollAnim> = .None
+    chat_list: ui.VList = ui.VList.from(0u64, 0u64, [], [], 0.0, 0.0)
+    chat_heights: Vec<f32> = []
+    chat_first_seq: u64 = 0u64
+    chat_total_h: f32 = 0.0
+    chat_view_h: f32 = 0.0
+    chat_width: f32 = 0.0
+    chat_font_pt: u64 = 0u64
+    chat_timestamps: bool = false
+    chat_scene_scroll: f32 = 0.0
+    chat_scroll_dragging: bool = false
+    chat_scroll_drag_grab: f32 = 0.0
+    chat_render_first: u64 = 0u64
+    chat_render_end: u64 = 0u64
+    chat_jump_progress: f32 = 0.0
+    chat_jump_anim: Option<ChatJumpAnim> = .None
 }
 
 pub struct TabState {
     panes: Vec<PaneState> = []
     active: u64 = 0u64
-}
-
-pub struct ChannelEmotes {
-    bttv: Map<str, EmoteDef> = Map.new()
-    ffz: Map<str, EmoteDef> = Map.new()
-    stv: Map<str, EmoteDef> = Map.new()
 }
 
 pub struct PendingFrame {
@@ -66,9 +146,15 @@ pub struct PendingImage {
 pub struct EmoteImage {
     w: u32
     h: u32
-    frames: Vec<ui.ImageId> = []
+    id: ui.ImageId
     delays: Vec<u32> = []
+    pixels: Vec<Vec<u8>> = []
+    anim_frame: u64 = 0u64
+    used_ms: u64 = 0u64
 }
+
+/// Texture slots are capped at 256 by the UI GPU layer.
+pub const MAX_EMOTE_IMAGES: u64 = 256u64
 
 pub struct SearchHit {
     channel: str
@@ -80,21 +166,82 @@ pub struct SearchHit {
     kind: u8
 }
 
+pub const PICKER_SCOPE_SUBS: u8 = 0u8
+pub const PICKER_SCOPE_CHANNEL: u8 = 1u8
+pub const PICKER_SCOPE_GLOBAL: u8 = 2u8
+pub const PICKER_SCOPE_EMOJI: u8 = 3u8
+pub const PICKER_PROVIDER_EMOJI: u8 = 4u8
+
 pub struct PickerItem {
     code: str
     url: str
     label: str
+    scope: u8 = PICKER_SCOPE_EMOJI
+    provider: u8 = PICKER_PROVIDER_EMOJI
+}
+
+/// Maximum past chat rows retained in the session user window. Statistics still count every
+/// matching message loaded in the session.
+pub const USER_LOG_LIMIT: u64 = 200u64
+
+pub struct UserMessage {
+    channel: str = ""
+    seq: u64 = 0u64
+    time: str = ""
+    text: str = ""
+    kind: u8 = MSG_CHAT
+    bits: u64 = 0u64
+    highlight: bool = false
+    mention: bool = false
+    display: str = ""
+    badges: Vec<Badge> = []
+}
+
+/// Session-scoped profile shown in a user's own window (desktop) or floating dock (OBS).
+pub struct UserWindow {
+    open: bool = false
+    login: str = ""
+    display: str = ""
+    source_channel: str = ""
+    color: u32 = 0u32
+    message_count: u64 = 0u64
+    channel_count: u64 = 0u64
+    bits: u64 = 0u64
+    highlights: u64 = 0u64
+    first_time: str = ""
+    first_channel: str = ""
+    last_time: str = ""
+    last_channel: str = ""
+    messages: Vec<UserMessage> = []
+    channels: Vec<str> = []
+    truncated: bool = false
+    badges: Vec<Badge> = []
 }
 
 pub struct AppState {
+    outbox: Vec<ClientCommand> = []
+    follow_joined: bool = false
+    watched: Vec<str> = []
+    resyncing: Set<str> = Set.new()
+    pending_images: Set<str> = Set.new()
+    next_command_id: u64 = 1
+    pending_send_id: u64 = 0
+    pending_send_channel: str = ""
+    pending_send_text: str = ""
     settings: Settings = Settings {}
     tabs: Vec<TabState> = []
     active_tab: u64 = 0u64
     channels: Map<str, ChannelState> = Map.new()
     joined: Vec<str> = []
-    // Composer and modal fields.
-    composer: ui.TextField = ui.TextField {}
-    drafts: Map<str, str> = Map.new()
+    // Twitch display names keyed by lowercase login (fallback is the login itself).
+    display_names: Map<str, str> = Map.new()
+    // Rendered chat name colours keyed by lowercase login.
+    user_colors: Map<str, u32> = Map.new()
+    // Session user profile opened by clicking a chatter's name.
+    user_window: UserWindow = UserWindow {}
+    user_revision: u64 = 0u64
+    // Per-channel composer fields and modal fields.
+    composers: Map<str, ui.TextField> = Map.new()
     history: Vec<str> = []
     history_pos: u64 = 0u64
     history_draft: str = ""
@@ -104,50 +251,192 @@ pub struct AppState {
     token_input: ui.TextField = ui.TextField {}
     client_id_input: ui.TextField = ui.TextField {}
     search_input: ui.TextField = ui.TextField {}
+    picker_input: ui.TextField = ui.TextField {}
+    font_input: ui.TextField = ui.TextField {}
     search_results: Vec<SearchHit> = []
     search_query: str = ""
-    // Connection + account.
+    // Connection + accounts. account_* mirror the active account for quick access.
     status_text: str = "Starting…"
     online: bool = false
-    account_login: str = ""
-    account_token: str = ""
+    accounts: Vec<PublicAccount> = []
+    active_login: str = ""
     account_client_id: str = ""
-    account_refresh: str = ""
     auth_waiting: bool = false
     device_code: str = ""
     device_uri: str = ""
     account_msg: str = ""
     // Overlay state.
     modal: Modal = Modal.None
+    tab_menu_open: bool = false
     picker_new_tab: bool = false
+    picker_retarget: bool = false
+    picker_target_tab: u64 = 0u64
+    picker_target_pane: u64 = 0u64
     picker_items: Vec<PickerItem> = []
     picker_channel: str = ""
+    picker_tab: u8 = PICKER_SCOPE_SUBS
+    picker_auto_tab: bool = true
     settings_msg: str = ""
-    // Emotes (global + per-channel maps).
-    emotes_global_bttv: Map<str, EmoteDef> = Map.new()
-    emotes_global_ffz: Map<str, EmoteDef> = Map.new()
-    emotes_global_stv: Map<str, EmoteDef> = Map.new()
-    emotes_channel: Map<str, ChannelEmotes> = Map.new()
+    settings_section: u8 = SETTINGS_GENERAL
+    meta: ChatMetadata = ChatMetadata {}
     // Uploaded image cache keyed by URL.
     images: Map<str, EmoteImage> = Map.new()
-    requested_images: Set<str> = Set.new()
     failed_images: Set<str> = Set.new()
+    visible_images: Vec<str> = []
     pending_uploads: Vec<PendingImage> = []
     // Time and UI bookkeeping.
     frame_count: u64 = 0u64
     anim_ms: u64 = 0u64
+    caret_blink_ms: u64 = 0u64
     focus_init: bool = true
     toast: str = ""
     toast_ticks: u64 = 0u64
+    hover_tip: HoverTip = HoverTip {}
+    hover_probe_box: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    // When true, the desktop renders hover cards in a dedicated OverlayHud window so they can
+    // extend past the main window's edges; the OBS dock and headless UI tests leave this false.
+    hover_external: bool = false
+    tooltip_win: TooltipWin = TooltipWin {}
+    // Highlight flash for a revealed message (reply jump target).
+    flash_channel: str = ""
+    flash_seq: u64 = 0u64
+    flash_ticks: u64 = 0u64
+    // Main-window frame persisted between launches. `window_geom` is the launch geometry
+    // fed to the window spec; `window_current` tracks the live frame and `window_saved` mirrors
+    // the last successful write. The desktop loop updates these; dock/headless state leaves them
+    // at defaults.
+    window_geom: WindowGeometry = WindowGeometry {}
+    window_current: WindowGeometry = WindowGeometry {}
+    window_saved: WindowGeometry = WindowGeometry {}
+    window_seen: bool = false
+    window_save_wait: u64 = 0u64
     // Side effects handled by the main thread after Runner.next.
     pending_save: bool = false
-    pending_account_save: bool = false
     pending_note: bool = false
     pending_note_title: str = ""
     pending_note_body: str = ""
     pending_open_url: str = ""
+    pending_focus_app: bool = false
     pending_export: bool = false
     pending_import: bool = false
+}
+
+fn copy_hover_card(src: HoverCard) -> HoverCard {
+    HoverCard {
+        kind: src.kind, pointer: src.pointer, key: src.key.clone(), title: src.title.clone(),
+        subtitle: src.subtitle.clone(), url: src.url.clone(), color: src.color,
+        x: src.x, y: src.y, row_h: src.row_h,
+        origin_x: src.origin_x, origin_y: src.origin_y,
+        chat_w: src.chat_w, chat_h: src.chat_h,
+        title_w: src.title_w, sub_w: src.sub_w,
+        tab: src.tab, pane: src.pane,
+    }
+}
+
+pub fn hover_probe_handle(s: AppState) -> u64 {
+    let h = s.hover_probe_box.get()
+    if h != 0u64 { return h }
+    let nh = std.hot.box_new(HoverCard {})
+    s.hover_probe_box.set(nh)
+    nh
+}
+
+pub fn store_hover_probe(s: AppState, hov: HoverCard) {
+    let h = hover_probe_handle(s)
+    std.hot.with_box_mut<HoverCard, ()>(h, |mut p| {
+        p.kind = hov.kind
+        p.pointer = hov.pointer
+        p.key = hov.key.clone()
+        p.title = hov.title.clone()
+        p.subtitle = hov.subtitle.clone()
+        p.url = hov.url.clone()
+        p.color = hov.color
+        p.x = hov.x
+        p.y = hov.y
+        p.row_h = hov.row_h
+        p.origin_x = hov.origin_x
+        p.origin_y = hov.origin_y
+        p.chat_w = hov.chat_w
+        p.chat_h = hov.chat_h
+        p.title_w = hov.title_w
+        p.sub_w = hov.sub_w
+        p.tab = hov.tab
+        p.pane = hov.pane
+    })
+}
+
+pub fn read_hover_probe(s: AppState) -> HoverCard {
+    let h = s.hover_probe_box.get()
+    if h == 0u64 { return HoverCard {} }
+    std.hot.with_box<HoverCard, HoverCard>(h, |p| copy_hover_card(p))
+}
+
+/// Whether the pointer currently rests on a clickable link in chat.
+pub fn read_hover_probe_pointer(s: AppState) -> bool {
+    let h = s.hover_probe_box.get()
+    if h == 0u64 { return false }
+    std.hot.with_box<HoverCard, bool>(h, |p| p.pointer)
+}
+
+/// Reconciles the hover-card state machine with the target currently under the pointer.
+/// Timers advance on Tick; target changes snap immediately while the card is already open.
+pub fn sync_hover_tip(mut s: AppState) {
+    let probe = read_hover_probe(s)
+    let has = probe.kind != HOVER_NONE
+    let phase = s.hover_tip.phase
+    if phase == HOVER_TIP_HIDDEN {
+        if has {
+            s.hover_tip.phase = HOVER_TIP_WAIT
+            s.hover_tip.elapsed_ms = 0u64
+            s.hover_tip.card = move probe
+        }
+    } else if phase == HOVER_TIP_WAIT {
+        if !has {
+            s.hover_tip.phase = HOVER_TIP_HIDDEN
+            s.hover_tip.elapsed_ms = 0u64
+            s.hover_tip.card = HoverCard {}
+        } else if probe.key != s.hover_tip.card.key {
+            s.hover_tip.card = move probe
+            s.hover_tip.elapsed_ms = 0u64
+        }
+    } else if phase == HOVER_TIP_SHOWN {
+        if !has {
+            s.hover_tip.phase = HOVER_TIP_HOLD
+            s.hover_tip.elapsed_ms = 0u64
+        } else {
+            // Keep anchor coordinates and measured widths fresh across scrolls, resizes, and snaps.
+            s.hover_tip.card = move probe
+        }
+    } else if has {
+        s.hover_tip.card = move probe
+        s.hover_tip.phase = HOVER_TIP_SHOWN
+        s.hover_tip.elapsed_ms = 0u64
+    }
+}
+
+pub fn tick_hover_tip(mut s: AppState) {
+    sync_hover_tip(mut s)
+    let phase = s.hover_tip.phase
+    if phase == HOVER_TIP_WAIT {
+        s.hover_tip.elapsed_ms += HOVER_TICK_MS
+        if s.hover_tip.elapsed_ms >= HOVER_TIP_DELAY_MS {
+            s.hover_tip.phase = HOVER_TIP_SHOWN
+            s.hover_tip.elapsed_ms = 0u64
+        }
+    } else if phase == HOVER_TIP_HOLD {
+        s.hover_tip.elapsed_ms += HOVER_TICK_MS
+        if s.hover_tip.elapsed_ms >= HOVER_TIP_LINGER_MS {
+            s.hover_tip.phase = HOVER_TIP_OUT
+            s.hover_tip.elapsed_ms = 0u64
+        }
+    } else if phase == HOVER_TIP_OUT {
+        s.hover_tip.elapsed_ms += HOVER_TICK_MS
+        if s.hover_tip.elapsed_ms >= HOVER_TIP_OUT_MS {
+            s.hover_tip.phase = HOVER_TIP_HIDDEN
+            s.hover_tip.elapsed_ms = 0u64
+            s.hover_tip.card = HoverCard {}
+        }
+    }
 }
 
 pub fn Settings.sanitized(s: Settings) -> Settings {
@@ -206,6 +495,198 @@ pub fn channel_exists_state(s: AppState, channel: str) -> bool {
     s.channels.contains(channel)
 }
 
+pub fn is_signed_in(s: AppState) -> bool {
+    s.active_login.len > 0u64
+}
+
+/// Image URL for a message badge when signed in and the badge set has loaded.
+pub fn resolve_badge_url(s: AppState, channel: str, name: str, version: str) -> str {
+    if !is_signed_in(s) { return "" }
+    let key = badge_key(name, version)
+    if s.meta.badges_channel.get_view(channel) is .Some(cb) {
+        if cb.sets.get_view(key.clone()) is .Some(b) { return b.url.clone() }
+    }
+    if s.meta.badges_global.get_view(key) is .Some(b) { return b.url.clone() }
+    ""
+}
+
+/// Display title and description for a message badge; falls back to the raw set name.
+pub fn resolve_badge_title(s: AppState, channel: str, name: str, version: str) -> (str, str) {
+    let key = badge_key(name, version)
+    if s.meta.badges_channel.get_view(channel) is .Some(cb) {
+        if cb.sets.get_view(key.clone()) is .Some(b) {
+            let title = if b.title.len > 0u64 { b.title.clone() } else { name.clone() }
+            return (title, b.description.clone())
+        }
+    }
+    if s.meta.badges_global.get_view(key) is .Some(b) {
+        let title = if b.title.len > 0u64 { b.title.clone() } else { name.clone() }
+        return (title, b.description.clone())
+    }
+    (name.clone(), "")
+}
+
+pub fn picker_scope_count(s: AppState, scope: u8) -> u64 {
+    let n: u64 = 0u64
+    for it in s.picker_items {
+        if it.scope == scope { n += 1u64 }
+    }
+    n
+}
+
+pub fn picker_section_count(s: AppState, scope: u8, provider: u8) -> u64 {
+    let n: u64 = 0u64
+    for it in s.picker_items {
+        if it.scope == scope && it.provider == provider { n += 1u64 }
+    }
+    n
+}
+
+/// Best visible name for a Twitch login: its display name when known, else the login.
+pub fn display_name_for(s: AppState, login: str) -> str {
+    if login.len == 0u64 { return "" }
+    let key = std.text.ascii_lower_str(login.clone())
+    if s.display_names.get_view(key) is .Some(name) {
+        if name.len > 0u64 { return name.to_owned() }
+    }
+    login.clone()
+}
+
+pub fn set_display_name(mut s: AppState, login: str, name: str) {
+    if login.len == 0u64 || name.len == 0u64 { return }
+    let key = std.text.ascii_lower_str(login)
+    let _ = s.display_names.insert(key, name.clone())
+}
+
+/// Chat name colour for a login, matching how that user's author name is drawn.
+pub fn user_chat_color(s: AppState, login: str) -> Option<u32> {
+    if login.len == 0u64 { return .None }
+    let key = std.text.ascii_lower_str(login)
+    if s.user_colors.get_view(key) is .Some(c) { return .Some(c) }
+    .None
+}
+
+pub fn remember_user_color(mut s: AppState, author: str, color: u32) {
+    if author.len == 0u64 { return }
+    let raw = if color != 0u32 { color } else { fallback_color(author.clone()) }
+    let rendered = readable_name_color(raw)
+    let key = std.text.ascii_lower_str(author)
+    let _ = s.user_colors.insert(key, rendered)
+}
+
+/// Opens (or retargets) the session profile window for a chatter login.
+pub fn open_user_window(mut s: AppState, raw_login: str, channel: str) {
+    let trimmed = std.text.trim(raw_login.clone())
+    let stripped = if trimmed.len > 0u64 && trimmed.byte(0u64) == '@' { trimmed[1u64..trimmed.len].clone() } else { trimmed }
+    let login = std.text.ascii_lower_str(stripped)
+    if login.len == 0u64 || login.len > 64u64 { return }
+    let source = normalize_channel(channel)
+    s.user_window = UserWindow { open: true, login: login.clone(), source_channel: source }
+    s.user_revision += 1u64
+    rebuild_user_window(mut s)
+}
+
+pub fn close_user_window(mut s: AppState) {
+    if s.user_window.open { s.user_revision += 1u64 }
+    s.user_window = UserWindow {}
+}
+
+fn push_user_message(mut uw: UserWindow, move item: UserMessage) {
+    uw.messages.push(move item)
+    if uw.messages.len() > USER_LOG_LIMIT {
+        let dropped = try { uw.messages.remove(0u64)? } catch { std.NotFound { .. } => UserMessage {} }
+        let _ = dropped
+        uw.truncated = true
+    }
+}
+
+fn note_user_window(mut s: AppState, channel: str, move msg: ChatMessage) {
+    if !s.user_window.open || s.user_window.login.len == 0u64 { return }
+    if msg.kind != MSG_CHAT && msg.kind != MSG_ACTION { return }
+    if msg.author.len == 0u64 || std.text.ascii_lower_str(msg.author.clone()) != s.user_window.login { return }
+    if !joined_contains(s.user_window.channels, channel.clone()) {
+        s.user_window.channels.push(channel.clone())
+        s.user_window.channel_count += 1u64
+    }
+    let item = UserMessage {
+        channel: channel.clone(), seq: msg.seq, time: msg.time.clone(), text: msg.text.clone(),
+        kind: msg.kind, bits: msg.bits, highlight: msg.highlight, mention: msg.mention,
+        display: msg.display.clone(), badges: msg.badges.clone(),
+    }
+    push_user_message(mut s.user_window, move item)
+    s.user_window.message_count += 1u64
+    if msg.display.len > 0u64 { s.user_window.display = msg.display.clone() }
+    s.user_window.badges = msg.badges.clone()
+    s.user_window.bits += msg.bits
+    if msg.highlight || msg.mention { s.user_window.highlights += 1u64 }
+    if s.user_window.first_time.len == 0u64 {
+        s.user_window.first_time = msg.time.clone()
+        s.user_window.first_channel = channel.clone()
+    }
+    s.user_window.last_time = msg.time.clone()
+    s.user_window.last_channel = channel.clone()
+    s.user_revision += 1u64
+}
+
+/// Rebuilds the open user window from the messages currently retained by the session.
+pub fn rebuild_user_window(mut s: AppState) {
+    if !s.user_window.open || s.user_window.login.len == 0u64 { return }
+    let login = s.user_window.login.clone()
+    let source = s.user_window.source_channel.clone()
+    let uw = UserWindow { open: true, login: login.clone(), source_channel: source }
+    let keys = s.channels.keys_view().to_vec()
+    for ch in keys {
+        if s.channels.get_view(ch.clone()) is .Some(cs) {
+            for i in 0..cs.messages.len() {
+                let m = cs.messages[i]
+                if m.kind != MSG_CHAT && m.kind != MSG_ACTION { continue }
+                if m.author.len == 0u64 || std.text.ascii_lower_str(m.author.clone()) != login { continue }
+                if !joined_contains(uw.channels, ch.clone()) {
+                    uw.channels.push(ch.clone())
+                    uw.channel_count += 1u64
+                }
+                let item = UserMessage {
+                    channel: ch.clone(), seq: m.seq, time: m.time.clone(), text: m.text.clone(),
+                    kind: m.kind, bits: m.bits, highlight: m.highlight, mention: m.mention,
+                    display: m.display.clone(), badges: m.badges.clone(),
+                }
+                uw.messages.push(move item)
+                uw.message_count += 1u64
+                if m.display.len > 0u64 { uw.display = m.display.clone() }
+                uw.bits += m.bits
+                if m.highlight || m.mention { uw.highlights += 1u64 }
+            }
+        }
+    }
+    uw.messages.sort_by(|a: UserMessage, b: UserMessage| -> std.Ordering { a.time.cmp(b.time) })
+    if uw.messages.len() > 0u64 {
+        let first = uw.messages[0u64]
+        uw.first_time = first.time.clone()
+        uw.first_channel = first.channel.clone()
+        let last = uw.messages[uw.messages.len() - 1u64]
+        uw.last_time = last.time.clone()
+        uw.last_channel = last.channel.clone()
+        if last.display.len > 0u64 { uw.display = last.display.clone() }
+        uw.badges = last.badges.clone()
+    }
+    if uw.messages.len() > USER_LOG_LIMIT {
+        uw.truncated = true
+        while uw.messages.len() > USER_LOG_LIMIT {
+            let dropped = try { uw.messages.remove(0u64)? } catch { std.NotFound { .. } => UserMessage {} }
+            let _ = dropped
+        }
+    }
+    if uw.display.len == 0u64 { uw.display = display_name_for(s, login.clone()) }
+    if uw.display.len == 0u64 { uw.display = login.clone() }
+    if s.user_colors.get_view(login.clone()) is .Some(c) {
+        uw.color = c
+    } else {
+        uw.color = readable_name_color(fallback_color(login.clone()))
+    }
+    s.user_window = move uw
+    s.user_revision += 1u64
+}
+
 /// Add a joined channel if needed; returns the normalized name, or "" when invalid.
 pub fn add_channel(mut s: AppState, raw: str) -> str {
     let ch = normalize_channel(raw)
@@ -216,7 +697,48 @@ pub fn add_channel(mut s: AppState, raw: str) -> str {
     if !s.channels.contains(ch) {
         s.channels.insert(ch.clone(), ChannelState {})
     }
+    ensure_composer(mut s, ch.clone())
     ch
+}
+
+pub fn ensure_composer(mut s: AppState, channel: str) {
+    if channel.len == 0u64 { return }
+    if !s.composers.contains(channel) {
+        s.composers.insert(channel.clone(), ui.TextField {})
+    }
+}
+
+pub fn composer_text(s: AppState, channel: str) -> str {
+    if channel.len == 0u64 { return "" }
+    if s.composers.get_view(channel.clone()) is .Some(f) { return f.value.clone() }
+    ""
+}
+
+pub fn composer_caret(s: AppState, channel: str) -> u64 {
+    if channel.len == 0u64 { return 0u64 }
+    if s.composers.get_view(channel.clone()) is .Some(f) { return f.selection.caret }
+    0u64
+}
+
+pub fn composer_set(mut s: AppState, channel: str, text: str) {
+    if channel.len == 0u64 { return }
+    let f = s.composers.remove(channel.clone()) ?? ui.TextField {}
+    f.set(text)
+    s.composers.insert(channel.clone(), move f)
+}
+
+pub fn composer_select(mut s: AppState, channel: str, anchor: u64, caret: u64) {
+    if channel.len == 0u64 { return }
+    let f = s.composers.remove(channel.clone()) ?? ui.TextField {}
+    f.select(anchor, caret)
+    s.composers.insert(channel.clone(), move f)
+}
+
+pub fn composer_apply(mut s: AppState, channel: str, change: ui.FieldChange) {
+    if channel.len == 0u64 { return }
+    let f = s.composers.remove(channel.clone()) ?? ui.TextField {}
+    let _ = f.apply_change(change)
+    s.composers.insert(channel.clone(), move f)
 }
 
 pub fn joined_index(s: AppState, channel: str) -> u64 {
@@ -278,15 +800,7 @@ pub fn channel_paused_on_screen(s: AppState, channel: str) -> bool {
 
 pub fn switch_tab(mut s: AppState, ix: u64) {
     if ix >= s.tabs.len() { return }
-    // Save the draft for the channel we are leaving.
-    let old = active_channel(s)
-    if old.len > 0u64 {
-        s.drafts.insert(old.clone(), s.composer.value.clone())
-    }
     s.active_tab = ix
-    let newc = active_channel(s)
-    let draft = if newc.len > 0u64 { s.drafts.lookup(newc) ?? "" } else { "" }
-    s.composer.set(draft)
     // Clear unread for every channel that is now on screen.
     let t = s.tabs[ix]
     for p in t.panes {
@@ -298,23 +812,14 @@ pub fn switch_tab(mut s: AppState, ix: u64) {
 
 pub fn activate_pane(mut s: AppState, tab: u64, pane: u64) {
     if tab >= s.tabs.len() { return }
-    let old = active_channel(s)
     if tab == active_tab_index(s) {
         let t = s.tabs[tab]
         if pane >= t.panes.len() || pane == t.active { return }
-        if old.len > 0u64 { s.drafts.insert(old.clone(), s.composer.value.clone()) }
         s.tabs[tab].active = pane
-        let newc = s.tabs[tab].panes[pane].channel.clone()
-        let draft = s.drafts.lookup(newc) ?? ""
-        s.composer.set(draft)
     } else {
-        if old.len > 0u64 { s.drafts.insert(old.clone(), s.composer.value.clone()) }
         s.active_tab = tab
         let t = s.tabs[tab]
         s.tabs[tab].active = if pane < t.panes.len() { pane } else { 0u64 }
-        let newc = active_channel(s)
-        let draft = if newc.len > 0u64 { s.drafts.lookup(newc) ?? "" } else { "" }
-        s.composer.set(draft)
     }
     let newc = active_channel(s)
     if newc.len > 0u64 {
@@ -322,19 +827,654 @@ pub fn activate_pane(mut s: AppState, tab: u64, pane: u64) {
     }
 }
 
-/// Store a parsed message in its channel, assign its sequence number and update unread counters.
-pub fn store_message(mut s: AppState, channel: str, move msg: ChatMessage) {
-    if channel.len == 0u64 { return }
+pub fn chat_list_id(pi: u64) -> ui.Id {
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(pi).child("pane_body").child("chat_stack").child("chat").child("chat_list")
+}
+
+pub fn chat_scroll_id(pi: u64) -> ui.Id {
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(pi).child("pane_body").child("chat_stack").child("chat").child("chat_scroll")
+}
+
+pub fn chat_scrollbar_id(pi: u64) -> ui.Id {
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(pi).child("pane_body").child("chat_stack").child("chat_scroll_overlay").child("chat_scrollbar")
+}
+
+pub fn chat_scroll_thumb_id(pi: u64) -> ui.Id {
+    chat_scrollbar_id(pi).child("thumb")
+}
+
+pub fn chat_jump_bottom_id(pi: u64) -> ui.Id {
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(pi).child("pane_body").child("chat_stack").child("chat_jump_overlay").child("chat_jump_bottom")
+}
+
+/// Number of messages in `cs` visible at the pane's live/paused tail (exclusive end).
+pub fn pane_base_end(pane: PaneState, cs: ChannelState) -> u64 {
+    let n = cs.messages.len()
+    if !pane.paused { return n }
+    let cnt: u64 = 0u64
+    for i in 0..n {
+        if cs.messages[i].seq <= pane.paused_seq { cnt += 1u64 } else { break }
+    }
+    cnt
+}
+
+/// Timestamp font size scales with the chat font (10.5 pt at the default 13 pt).
+pub fn chat_timestamp_pt(font_pt: u64) -> f32 {
+    let scaled = font_pt.to_f32() * (10.5f32 / 13.0f32)
+    if scaled < 9.0f32 { 9.0f32 } else { scaled }
+}
+
+/// Width reserved for the HH:MM timestamp column at a given chat font size.
+pub fn chat_timestamp_w(font_pt: u64) -> f32 {
+    chat_timestamp_pt(font_pt) * (37.5f32 / 10.5f32)
+}
+
+/// Alert rows (subs, raids, etc.) scale with the chat font; plain system notices stay compact.
+pub fn system_message_pt(accent: bool, font_pt: u64) -> f32 {
+    if !accent { return 11.0f32 }
+    let scaled = font_pt.to_f32()
+    if scaled < 12.0f32 { 12.0f32 } else { scaled }
+}
+
+/// Cheap initial row height; layout replaces it with the measured height for realized rows.
+pub fn estimate_chat_height(msg: ChatMessage, content_w: f32, font_pt: u64, timestamps: bool) -> f32 {
+    let pt = font_pt.to_f32()
+    let ts_w = if timestamps { chat_timestamp_w(font_pt) } else { 37.5f32 }
+    let avail = if content_w - ts_w - 22.5f32 > 80.0 { content_w - ts_w - 22.5f32 } else { 80.0 }
+    if msg.kind == MSG_SYSTEM || msg.kind == MSG_ACCENT {
+        let sys_pt = system_message_pt(msg.kind == MSG_ACCENT, font_pt)
+        let cpl = std.num.max<f32>(8.0, std.f32.floor(avail / (sys_pt * 0.55)))
+        let lines: u64 = 0u64
+        for para in msg.text.split("\n") {
+            let chars = std.num.max<f32>(1.0, para.len.to_f32())
+            lines += std.num.max<u64>(1u64, std.f32.ceil(chars / cpl).to_u64())
+        }
+        return 6.0 + lines.to_f32() * std.f32.ceil(sys_pt * 1.32)
+    }
+    let cpl = std.num.max<f32>(8.0, std.f32.floor(avail / (pt * 0.56)))
+    let lines: u64 = 0u64
+    for para in msg.text.split("\n") {
+        let chars = std.num.max<f32>(1.0, para.len.to_f32())
+        lines += std.num.max<u64>(1u64, std.f32.ceil(chars / cpl).to_u64())
+    }
+    let line_h = std.num.max<f32>(std.f32.ceil(pt * 1.32), 18.0)
+    let reply_h: f32 = if msg.reply is .Some(_) { 17.0f32 } else { 0.0f32 }
+    reply_h + 6.0 + lines.to_f32() * line_h + (lines - 1u64).to_f32() * 2.0
+}
+
+/// Builds a virtual chat list from existing row heights with spare capacity for appends.
+/// `ui.VList` is backed by a fixed-capacity Fenwick tree whose `push` returns false once full,
+/// so grow geometrically to keep long message streams amortized without dropping tail rows.
+fn chat_list_from_heights(heights: Vec<f32>, view_h: f32) -> ui.VList {
+    let n = heights.len()
+    let units: Vec<i64> = []
+    let marks: Vec<bool> = []
+    for h in heights {
+        units.push(ui.engine.units(h))
+        marks.push(false)
+    }
+    let cap = std.num.max<u64>(n + 64u64, n * 2u64)
+    ui.VList.from(cap, 0u64, units, marks, chat_list_view_h(view_h), 160.0)
+}
+
+/// Keeps the pane's virtual chat list in sync with its channel messages and layout.
+pub fn sync_chat_pane(mut pane: PaneState, cs: ChannelState, content_w: f32, view_h: f32, font_pt: u64, timestamps: bool) -> bool {
+    let base = pane_base_end(pane, cs)
+    let first_seq = if base > 0u64 { cs.messages[0u64].seq } else { 0u64 }
+    let content_changed = std.f32.abs(pane.chat_width - content_w) > 0.01f32
+        || pane.chat_font_pt != font_pt
+        || pane.chat_timestamps != timestamps
+    let view_changed = std.f32.abs(pane.chat_view_h - view_h) > 0.01f32
+    let len = pane.chat_heights.len()
+    let rebuild_all = content_changed || base < len || (base > 0u64 && first_seq != pane.chat_first_seq)
+    if rebuild_all {
+        if len > 0u64 && base >= len && first_seq == pane.chat_first_seq { chat_anchor_to_top_row(mut pane, cs) }
+        let hs: Vec<f32> = []
+        let total: f32 = 0.0
+        for i in 0..base {
+            let h = estimate_chat_height(cs.messages[i], content_w, font_pt, timestamps)
+            hs.push(h)
+            total += h
+        }
+        pane.chat_heights = move hs
+        pane.chat_list = chat_list_from_heights(pane.chat_heights, view_h)
+        pane.chat_first_seq = first_seq
+        pane.chat_width = content_w
+        pane.chat_view_h = view_h
+        pane.chat_font_pt = font_pt
+        pane.chat_timestamps = timestamps
+        pane.chat_total_h = total
+        chat_list_apply_anchor(mut pane, cs)
+        return true
+    }
+    let added = base > len
+    if added {
+        let total = pane.chat_total_h
+        for i in len..base {
+            let h = estimate_chat_height(cs.messages[i], content_w, font_pt, timestamps)
+            pane.chat_heights.push(h)
+            total += h
+        }
+        pane.chat_total_h = total
+    }
+    if added || view_changed {
+        let rebuild_list = view_changed || pane.chat_list.len() != len
+        if !rebuild_list {
+            for i in len..base {
+                let h = pane.chat_heights[i]
+                if !pane.chat_list.push(h, false) {
+                    rebuild_list = true
+                    break
+                }
+            }
+        }
+        if rebuild_list {
+            // Rebuild from existing `chat_heights` (not estimates) so height-only resizes and
+            // capacity growth keep measured row heights instead of churning on wrapped lines.
+            pane.chat_list = chat_list_from_heights(pane.chat_heights, view_h)
+            pane.chat_view_h = view_h
+        }
+        chat_list_apply_anchor(mut pane, cs)
+        return true
+    }
+    false
+}
+/// Takes the measured row heights of the realized chat rows into the pane's VList.
+pub fn measure_chat_pane(mut pane: PaneState, decl: ui.engine.Decl, laid: ui.engine.Laid, node: u32) -> bool {
+    let changed = false
+    // Measure exactly the rows draw_chat declared this frame (chat_render_first..chat_render_end),
+    // not whatever the list happens to show after scroll adjustments.
+    let first = std.num.min<u64>(pane.chat_render_first, pane.chat_heights.len())
+    let limit = std.num.min<u64>(pane.chat_render_end, pane.chat_heights.len())
+    let nrows = if limit > first { limit - first } else { 0u64 }
+    let n = pane.chat_heights.len()
+    let j = node.to_u64() + 1u64
+    let end = decl.end[node.to_u64()].to_u64()
+    let child_ix = 0u64
+    // Scroll children: chat_top_fill, chat_tail_top, chat_gap_top, rows..., chat_gap_bottom, chat_tail_bottom.
+    while j < end {
+        let next = decl.end[j].to_u64()
+        if child_ix >= 3u64 && child_ix < 3u64 + nrows {
+            let row = first + (child_ix - 3u64)
+            if row < n && j + 1u64 < next {
+                // The slot around a row can be held to an estimate; its child has the real height.
+                let h = laid.target[j + 1u64].h
+                if std.f32.is_finite(h) && h > 0.0 {
+                    let old = pane.chat_heights[row]
+                    if std.f32.abs(h - old) > 0.05f32 {
+                        pane.chat_heights[row] = h
+                        pane.chat_total_h += h - old
+                        changed = true
+                    }
+                    if pane.chat_list.resize(row, h) { changed = true }
+                }
+            }
+        }
+        child_ix += 1u64
+        j = next
+    }
+    changed
+}
+
+/// The VList viewport excludes the two in-list tails so its max offset matches the scroll
+/// container's content extent.
+fn chat_list_view_h(view_h: f32) -> f32 {
+    let room = view_h - CHAT_TAIL_TOP - CHAT_TAIL_BOTTOM
+    if room > 0.0 { room } else { 0.0 }
+}
+
+/// Furthest scroll of the chat list, including the solid tails at its start and end.
+pub fn chat_max_scroll(pane: PaneState) -> f32 {
+    let total = pane.chat_total_h + CHAT_TAIL_TOP + CHAT_TAIL_BOTTOM
+    if total > pane.chat_view_h { total - pane.chat_view_h } else { 0.0 }
+}
+
+pub const CHAT_SCROLLBAR_W: f32 = 4.0f32
+pub const CHAT_SCROLLBAR_HIT_W: f32 = 12.0f32
+pub const CHAT_SCROLLBAR_INSET: f32 = 3.0f32
+pub const CHAT_SCROLLBAR_MIN_H: f32 = 28.0f32
+
+pub const CHAT_SCROLL_DRAG_START: u8 = 0u8
+pub const CHAT_SCROLL_DRAG_MOVE: u8 = 1u8
+pub const CHAT_SCROLL_DRAG_END: u8 = 2u8
+
+/// Scrollbar track geometry for a pane: (max scroll, thumb height, thumb travel).
+fn chat_scroll_track(pane: PaneState) -> Option<(f32, f32, f32)> {
+    let track_h = pane.chat_view_h
+    let total = pane.chat_total_h + CHAT_TAIL_TOP + CHAT_TAIL_BOTTOM
+    let max_scroll = chat_max_scroll(pane)
+    if !std.f32.is_finite(track_h) || track_h <= 0.0f32 || !std.f32.is_finite(total) || max_scroll <= 0.5f32 { return .None }
+    let raw_h = track_h * (track_h / total)
+    let thumb_h = std.num.max<f32>(CHAT_SCROLLBAR_MIN_H, raw_h)
+    let thumb_h = if thumb_h > track_h { track_h } else { thumb_h }
+    let travel = track_h - thumb_h
+    if travel <= 0.0f32 { return .None }
+    .Some((max_scroll, thumb_h, travel))
+}
+
+/// Current thumb position and height in chat-viewport points, or None when the chat fits.
+pub fn chat_scroll_thumb(pane: PaneState, cs: ChannelState) -> Option<(f32, f32)> {
+    match chat_scroll_track(pane) {
+        .Some(t) => {
+            let (max_scroll, thumb_h, travel) = t
+            let scroll = chat_clamp_scroll(chat_anchor_scroll(pane, cs), max_scroll)
+            .Some((scroll / max_scroll * travel, thumb_h))
+        }
+        .None => .None,
+    }
+}
+
+/// Handles a scrollbar pointer gesture. local_y is relative to the chat viewport top.
+/// Start grabs the thumb (or jumps to a track click); Move maps the pointer to an offset.
+pub fn drag_chat_scroll(mut pane: PaneState, cs: ChannelState, phase: u8, local_y: f32) -> bool {
+    if phase == CHAT_SCROLL_DRAG_END {
+        if !pane.chat_scroll_dragging { return false }
+        pane.chat_scroll_dragging = false
+        return true
+    }
+    cancel_chat_scroll_anim(mut pane)
+    if !std.f32.is_finite(local_y) { return false }
+    let (max_scroll, thumb_h, travel) = match chat_scroll_track(pane) {
+        .Some(t) => t,
+        .None => {
+            pane.chat_scroll_dragging = false
+            return false
+        }
+    }
+    if phase == CHAT_SCROLL_DRAG_START {
+        let thumb_y = match chat_scroll_thumb(pane, cs) {
+            .Some(t) => t.0,
+            .None => 0.0f32,
+        }
+        pane.chat_scroll_dragging = true
+        pane.chat_scroll_drag_grab = if local_y >= thumb_y && local_y <= thumb_y + thumb_h {
+            local_y - thumb_y
+        } else {
+            thumb_h * 0.5f32
+        }
+    } else if !pane.chat_scroll_dragging {
+        return false
+    }
+    let top = local_y - pane.chat_scroll_drag_grab
+    let clamped = if top < 0.0f32 { 0.0f32 } else if top > travel { travel } else { top }
+    let next = (clamped / travel) * max_scroll
+    let before = chat_anchor_scroll(pane, cs)
+    pane.chat_anchor = chat_anchor_at(pane, cs, next, max_scroll)
+    chat_list_apply_anchor(mut pane, cs)
+    let _ = sync_chat_jump(mut pane, cs)
+    phase == CHAT_SCROLL_DRAG_START || std.f32.abs(chat_anchor_scroll(pane, cs) - before) > 0.001f32
+}
+
+fn chat_clamp_scroll(y: f32, max: f32) -> f32 {
+    if !std.f32.is_finite(y) || y < 0.0 { 0.0 }
+    else if y > max { max }
+    else { y }
+}
+
+/// Binary-searches the visible prefix of `cs.messages` for the row with sequence `seq`.
+fn chat_anchor_row(pane: PaneState, cs: ChannelState, seq: u64) -> Option<u64> {
+    let lo = 0u64
+    let hi = std.num.min<u64>(pane.chat_heights.len(), cs.messages.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let at = cs.messages[mid].seq
+        if at == seq { return .Some(mid) }
+        if at < seq { lo = mid + 1u64 } else { hi = mid }
+    }
+    .None
+}
+
+/// Resolves a specific anchor into a scroll offset in points for the pane's current row heights.
+fn chat_anchor_scroll_for(pane: PaneState, cs: ChannelState, anchor: ChatAnchor) -> f32 {
+    let max = chat_max_scroll(pane)
+    match anchor {
+        .Bottom => max,
+        .Message { seq, offset } => {
+            if max <= 0.0 { return 0.0 }
+            let row = match chat_anchor_row(pane, cs, seq) {
+                .Some(r) => r,
+                .None => {
+                    // The anchored message was trimmed or hidden by a paused snapshot.
+                    if cs.messages.len() == 0u64 { return max }
+                    if seq < cs.messages[0u64].seq { return 0.0 }
+                    return max
+                }
+            }
+            let top = CHAT_TAIL_TOP
+            for i in 0..row {
+                if i < pane.chat_heights.len() { top += pane.chat_heights[i] }
+            }
+            chat_clamp_scroll(top + offset, max)
+        }
+    }
+}
+
+/// Row index of the pane's anchored message, or 0 while following the tail.
+pub fn chat_anchor_row_ix(pane: PaneState, cs: ChannelState) -> u64 {
+    match pane.chat_anchor {
+        .Bottom => 0u64,
+        .Message { seq, .. } => chat_anchor_row(pane, cs, seq) ?? 0u64,
+    }
+}
+
+/// Scroll offset to apply to the scene for the pane's anchor. Unlike `chat_anchor_scroll` it is
+/// not limited to the pane's own maximum, which is only an estimate until rows are measured;
+/// `Ephemera.fit_scrolls` clamps to the laid-out range before painting.
+pub fn chat_scene_target(pane: PaneState, cs: ChannelState) -> f32 {
+    if pane.chat_anchor is .Message { seq, offset } {
+        if chat_anchor_row(pane, cs, seq) is .Some(row) {
+            let top = CHAT_TAIL_TOP
+            for i in 0..row { top += pane.chat_heights[i] }
+            return std.num.max<f32>(0.0f32, top + offset)
+        }
+    }
+    chat_anchor_scroll(pane, cs)
+}
+
+/// Moves an anchor that sits below the viewport top (as left by a search or reply jump) to the
+/// first visible row, so a reflow holds that row still instead of the ones above it moving.
+fn chat_anchor_to_top_row(mut pane: PaneState, cs: ChannelState) {
+    if pane.chat_scroll_anim is .Some(_) { return }
+    if pane.chat_anchor is .Message { offset, .. } {
+        if offset >= 0.0f32 { return }
+        let next = chat_anchor_at(pane, cs, chat_anchor_scroll(pane, cs), chat_max_scroll(pane))
+        if next is .Message { .. } { pane.chat_anchor = next }
+    }
+}
+
+/// Resolves the pane's anchor into a scroll offset in points for its current row heights.
+pub fn chat_anchor_scroll(pane: PaneState, cs: ChannelState) -> f32 {
+    chat_anchor_scroll_for(pane, cs, pane.chat_anchor)
+}
+
+fn cancel_chat_scroll_anim(mut pane: PaneState) {
+    pane.chat_scroll_anim = .None
+}
+
+fn start_chat_scroll_anim(mut pane: PaneState, target: ChatAnchor, from: f32, to: f32) {
+    let dist = std.f32.abs(to - from)
+    let duration = std.num.max<f32>(0.22f32, std.num.min<f32>(0.52f32, 0.20f32 + dist * 0.00026f32))
+    pane.chat_scroll_anim = .Some(ChatScrollAnim {
+        target,
+        value: motion.Value { x: from, v: 0.0, to },
+        spring: motion.Spring { duration, bounce: 0.0 },
+    })
+}
+
+/// Advances one pane's smooth scroll by `dt_s` seconds. Returns whether its position changed.
+pub fn step_chat_scroll_anim(mut pane: PaneState, cs: ChannelState, dt_s: f32) -> bool {
+    let anim = match pane.chat_scroll_anim {
+        .Some(a) => a,
+        .None => return false,
+    }
+    let before = chat_anchor_scroll(pane, cs)
+    let mut_anim = anim
+    let target_scroll = chat_anchor_scroll_for(pane, cs, mut_anim.target)
+    motion.retarget(mut mut_anim.value, target_scroll)
+    let moving = motion.advance(mut mut_anim.value, mut_anim.spring, dt_s, 0.05f32)
+    let max = chat_max_scroll(pane)
+    if !moving || std.f32.abs(mut_anim.value.x - target_scroll) <= 0.05f32 {
+        pane.chat_anchor = mut_anim.target
+        pane.chat_scroll_anim = .None
+    } else {
+        pane.chat_anchor = chat_anchor_at(pane, cs, mut_anim.value.x, max)
+        pane.chat_scroll_anim = .Some(mut_anim)
+    }
+    chat_list_apply_anchor(mut pane, cs)
+    let _ = sync_chat_jump(mut pane, cs)
+    let after = chat_anchor_scroll(pane, cs)
+    std.f32.abs(after - before) > 0.0001f32 || pane.chat_scroll_anim is .None
+}
+
+/// Advances one pane's return-to-bottom slide/fade by `dt_s` seconds. Returns whether it changed.
+pub fn step_chat_jump_anim(mut pane: PaneState, dt_s: f32) -> bool {
+    let anim = match pane.chat_jump_anim {
+        .Some(a) => a,
+        .None => return false,
+    }
+    let before = pane.chat_jump_progress
+    let mut_anim = anim
+    let moving = motion.advance(mut mut_anim.value, mut_anim.spring, dt_s, 0.01f32)
+    if !moving || std.f32.abs(mut_anim.value.x - mut_anim.value.to) <= 0.01f32 {
+        pane.chat_jump_progress = mut_anim.value.to
+        pane.chat_jump_anim = .None
+    } else {
+        let x = mut_anim.value.x
+        pane.chat_jump_progress = if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+        pane.chat_jump_anim = .Some(mut_anim)
+    }
+    std.f32.abs(pane.chat_jump_progress - before) > 0.0001f32 || pane.chat_jump_anim is .None
+}
+
+/// Advances every active pane's return-to-bottom slide/fade by `dt_s` seconds.
+pub fn tick_chat_jump(mut s: AppState, dt_s: f32) -> bool {
+    let changed = false
+    for ti in 0..s.tabs.len() {
+        for pi in 0..s.tabs[ti].panes.len() {
+            if s.tabs[ti].panes[pi].chat_jump_anim is .None { continue }
+            if step_chat_jump_anim(mut s.tabs[ti].panes[pi], dt_s) { changed = true }
+        }
+    }
+    changed
+}
+
+pub fn chat_jump_anim_active(s: AppState) -> bool {
+    for t in s.tabs {
+        for p in t.panes {
+            if p.chat_jump_anim is .Some(_) { return true }
+        }
+    }
+    false
+}
+
+/// Advances every active pane smooth scroll by `dt` seconds; true when any moved or settled.
+pub fn tick_chat_scroll(mut s: AppState, dt_s: f32) -> bool {
+    let changed = false
+    for ti in 0..s.tabs.len() {
+        for pi in 0..s.tabs[ti].panes.len() {
+            if s.tabs[ti].panes[pi].chat_scroll_anim is .None { continue }
+            let ch = s.tabs[ti].panes[pi].channel.clone()
+            if !s.channels.contains(ch.clone()) {
+                s.tabs[ti].panes[pi].chat_scroll_anim = .None
+                continue
+            }
+            let cs = s.channels.remove(ch.clone()) ?? ChannelState {}
+            if step_chat_scroll_anim(mut s.tabs[ti].panes[pi], cs, dt_s) { changed = true }
+            s.channels.insert(ch, move cs)
+        }
+    }
+    changed
+}
+
+/// Whether any pane is currently smooth-scrolling. Used to arm the high-frequency timer only
+/// while an animation is in flight.
+pub fn chat_scroll_anim_active(s: AppState) -> bool {
+    for t in s.tabs {
+        for p in t.panes {
+            if p.chat_scroll_anim is .Some(_) { return true }
+        }
+    }
+    false
+}
+
+/// Converts a scene scroll offset into the anchor that represents it. At the tail it becomes
+/// Bottom; anywhere above it anchors the message row containing the viewport top plus the
+/// intra-row offset.
+pub fn chat_anchor_at(pane: PaneState, cs: ChannelState, off: f32, most: f32) -> ChatAnchor {
+    let max = if std.f32.is_finite(most) && most > 0.0 { most } else { 0.0 }
+    if max <= 0.5 || off >= max - 0.5 { return ChatAnchor.Bottom }
+    let y = chat_clamp_scroll(off, max)
+    let n = std.num.min<u64>(pane.chat_heights.len(), cs.messages.len())
+    if n == 0u64 { return ChatAnchor.Bottom }
+    let top = CHAT_TAIL_TOP
+    for i in 0..n {
+        let next = top + pane.chat_heights[i]
+        if y < next || i + 1u64 == n {
+            return ChatAnchor.Message { seq: cs.messages[i].seq, offset: y - top }
+        }
+        top = next
+    }
+    ChatAnchor.Bottom
+}
+
+fn chat_list_apply_anchor(mut pane: PaneState, cs: ChannelState) {
+    if pane.chat_list.len() == 0u64 { return }
+    let y = chat_anchor_scroll(pane, cs)
+    let _ = pane.chat_list.scroll_to(ui.engine.units(y))
+}
+
+/// Reconciles the pane's anchor with the scene's observed chat scroll offset. Wheel/pan input
+/// moves the scene offset without going through the anchor helpers, so an offset that differs
+/// from the last one applied means the user scrolled and gets re-anchored.
+pub fn observe_chat_scroll(mut pane: PaneState, cs: ChannelState, off: f32, most: f32) -> bool {
+    let changed = false
+    let moved = std.f32.abs(pane.chat_scene_scroll - off) > 0.5
+    // Row boxes lay out at their Hug height while the scroll container quantizes positions to
+    // 1/16 pt, so a freshly measured/added row can clamp the scene a few points short of the
+    // f32 bottom. While following the tail, keep Bottom for that slack; a real scroll away
+    // (even slow trackpad movement) moves the offset past CHAT_BOTTOM_SLOP and re-anchors.
+    if pane.chat_anchor is .Bottom {
+        if moved {
+            // Stay pinned when at either the freshly measured pane extent or the scene's laid-out
+            // scroll limit (`fit_scrolls` clamps `off` to `most` on resize/reflow before `pane`
+            // updates, which must not look like a user scroll away from the tail).
+            let max = chat_max_scroll(pane)
+            let at_scene_bottom = std.f32.is_finite(most) && most >= 0.0 && off >= most - CHAT_BOTTOM_SLOP
+            pane.chat_scene_scroll = off
+            if max <= 0.5 || off >= max - CHAT_BOTTOM_SLOP || at_scene_bottom {
+                cancel_chat_scroll_anim(mut pane)
+            } else {
+                pane.chat_anchor = chat_anchor_at(pane, cs, off, max)
+                cancel_chat_scroll_anim(mut pane)
+            }
+            changed = true
+        }
+    } else if moved {
+        pane.chat_scene_scroll = off
+        pane.chat_anchor = chat_anchor_at(pane, cs, off, most)
+        cancel_chat_scroll_anim(mut pane)
+        changed = true
+    } else {
+        // If the anchored message can no longer sit above the tail (content shrank, e.g. a
+        // taller window), the pane is effectively at the bottom again.
+        let max = chat_max_scroll(pane)
+        if max <= 0.5 || chat_anchor_scroll(pane, cs) >= max - 0.5 {
+            match pane.chat_anchor {
+                .Message { .. } => {
+                    pane.chat_anchor = ChatAnchor.Bottom
+                    changed = true
+                }
+                _ => {}
+            }
+        }
+    }
+    if sync_chat_jump(mut pane, cs) { changed = true }
+    changed
+}
+
+/// Applies a pixel wheel delta (`dy` in points, positive = toward newer messages) to the anchor.
+pub fn scroll_pane(mut pane: PaneState, cs: ChannelState, dy: f32) {
+    if !std.f32.is_finite(dy) || dy == 0.0 { return }
+    cancel_chat_scroll_anim(mut pane)
+    let max = chat_max_scroll(pane)
+    let current = chat_anchor_scroll(pane, cs)
+    let next = chat_clamp_scroll(current + dy, max)
+    pane.chat_anchor = chat_anchor_at(pane, cs, next, max)
+    chat_list_apply_anchor(mut pane, cs)
+    let _ = sync_chat_jump(mut pane, cs)
+}
+
+pub fn scroll_pane_in(mut s: AppState, tab: u64, pane: u64, dy: f32) {
+    if tab >= s.tabs.len() || pane >= s.tabs[tab].panes.len() { return }
+    let ch = s.tabs[tab].panes[pane].channel.clone()
+    let cs = s.channels.remove(ch.clone()) ?? ChannelState {}
+    scroll_pane(mut s.tabs[tab].panes[pane], cs, dy)
+    s.channels.insert(ch, move cs)
+}
+
+pub fn drag_chat_scroll_in(mut s: AppState, tab: u64, pane: u64, phase: u8, local_y: f32) {
+    if tab >= s.tabs.len() || pane >= s.tabs[tab].panes.len() { return }
+    let ch = s.tabs[tab].panes[pane].channel.clone()
+    let cs = s.channels.remove(ch.clone()) ?? ChannelState {}
+    let _ = drag_chat_scroll(mut s.tabs[tab].panes[pane], cs, phase, local_y)
+    s.channels.insert(ch, move cs)
+}
+
+/// Whether the floating return-to-bottom button should be shown for `pane`.
+/// Hidden while pinned to the tail, while already gliding back to it, or until the user has
+/// scrolled up beyond `CHAT_JUMP_REVEAL_DIST`.
+pub fn chat_want_jump_bottom(pane: PaneState, cs: ChannelState) -> bool {
+    if pane.chat_anchor is .Bottom { return false }
+    if pane.chat_scroll_anim is .Some(anim) {
+        if anim.target is .Bottom { return false }
+    }
+    let max = chat_max_scroll(pane)
+    if max <= 0.5 { return false }
+    let scroll = chat_anchor_scroll(pane, cs)
+    max - scroll > CHAT_JUMP_REVEAL_DIST
+}
+
+/// Current opacity/slide progress (0 hidden .. 1 shown) of the return-to-bottom button.
+pub fn chat_jump_bottom_progress(pane: PaneState) -> f32 {
+    let p = pane.chat_jump_progress
+    if !std.f32.is_finite(p) || p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+}
+
+fn sync_chat_jump(mut pane: PaneState, cs: ChannelState) -> bool {
+    let to: f32 = if chat_want_jump_bottom(pane, cs) { 1.0 } else { 0.0 }
+    match pane.chat_jump_anim {
+        .Some(anim) => {
+            if anim.value.to == to { return false }
+            let mut_anim = anim
+            motion.retarget(mut mut_anim.value, to)
+            pane.chat_jump_anim = .Some(mut_anim)
+            true
+        }
+        .None => {
+            if pane.chat_jump_progress == to { return false }
+            pane.chat_jump_anim = .Some(ChatJumpAnim {
+                value: motion.Value { x: pane.chat_jump_progress, v: 0.0, to },
+                spring: motion.Spring { duration: 0.18, bounce: 0.0 },
+            })
+            true
+        }
+    }
+}
+
+/// Smoothly glides `pane` back to the tail and re-engages `ChatAnchor.Bottom`.
+pub fn scroll_pane_to_bottom(mut pane: PaneState, cs: ChannelState) {
+    pane.chat_scroll_dragging = false
+    let max = chat_max_scroll(pane)
+    let current = chat_anchor_scroll(pane, cs)
+    if max - current > 0.5f32 {
+        start_chat_scroll_anim(mut pane, ChatAnchor.Bottom, current, max)
+    } else {
+        cancel_chat_scroll_anim(mut pane)
+        pane.chat_anchor = ChatAnchor.Bottom
+        chat_list_apply_anchor(mut pane, cs)
+    }
+    let _ = sync_chat_jump(mut pane, cs)
+}
+
+pub fn scroll_pane_to_bottom_in(mut s: AppState, tab: u64, pane: u64) {
+    if tab >= s.tabs.len() || pane >= s.tabs[tab].panes.len() { return }
+    let ch = s.tabs[tab].panes[pane].channel.clone()
+    let cs = s.channels.remove(ch.clone()) ?? ChannelState {}
+    scroll_pane_to_bottom(mut s.tabs[tab].panes[pane], cs)
+    s.channels.insert(ch, move cs)
+}
+
+fn project_message(mut s: AppState, move msg: ChatMessage) {
+    let channel = msg.channel.clone()
+    if !s.channels.contains(channel) { return }
+    remember_user_color(mut s, msg.author.clone(), msg.color)
     let cs = s.channels.remove(channel.clone()) ?? ChannelState {}
-    msg.seq = cs.next_seq
-    cs.next_seq += 1u64
     let chat_like = msg.kind == MSG_CHAT || msg.kind == MSG_ACTION
     let was_highlight = msg.highlight
-    cs.messages.push(move msg)
-    if cs.messages.len() > 2000u64 {
-        let dropped = try { cs.messages.remove(0u64)? } catch { std.NotFound { .. } => ChatMessage { seq: 0, id: "", channel: "", author: "", display: "", color: 0, badges: [], text: "", emotes: "", time: "" } }
-        let _ = dropped
+    if s.user_window.open && chat_like && msg.author.len > 0u64 && std.text.ascii_lower_str(msg.author.clone()) == s.user_window.login {
+        note_user_window(mut s, channel.clone(), msg.clone())
     }
+    retain_message(mut cs.messages, move msg)
     let visible = channel_on_screen(s, channel)
     let paused = channel_paused_on_screen(s, channel)
     if chat_like && (!visible || paused) {
@@ -348,46 +1488,82 @@ pub fn clear_unread(mut s: AppState, channel: str) {
     let _ = s.channels.modify(channel, |mut c| { c.unread = 0u64; c.unread_hl = 0u64 })
 }
 
-/// Case-insensitive keyword / mention classification.
-pub fn classify_message(s: AppState, author: str, text: str) -> (bool, bool) {
-    let low_author = std.text.ascii_lower_str(author.clone())
-    let low_text = std.text.ascii_lower_str(text.clone())
-    let self_low = std.text.ascii_lower_str(s.account_login.clone())
-    let mention = false
-    let highlight = false
-    if self_low.len > 0u64 && low_author != self_low {
-        if low_text.contains(self_low.clone()) {
-            mention = true
-            highlight = true
+/// Slack (points) between the scene's reported tail and the f32 bottom that is treated as
+/// layout rounding while following the tail, not as a user scroll.
+pub const CHAT_BOTTOM_SLOP: f32 = 4.0f32
+/// Finite scroll target pushed before a rebuild while anchored to Bottom so `Ephemera.fit_scrolls`
+/// clamps to the exact laid-out `range.most` before painting.
+pub const CHAT_BOTTOM_PIN_SENTINEL: f32 = 1_000_000_000.0f32
+/// How far must the chat be scrolled up from the tail before the return-to-bottom button
+/// starts to slide in.
+pub const CHAT_JUMP_REVEAL_DIST: f32 = 80.0f32
+
+pub const REVEAL_FLASH_TICKS: u64 = 30u64
+
+/// Reveals `seq` without pausing: if it is already comfortably visible the viewport stays put,
+/// otherwise it scrolls the row to a clear position below the top fade.
+pub fn reveal_message(mut s: AppState, tab: u64, pane: u64, seq: u64) {
+    if tab >= s.tabs.len() || pane >= s.tabs[tab].panes.len() { return }
+    let ch = s.tabs[tab].panes[pane].channel.clone()
+    if ch.len == 0u64 { return }
+    let cs = s.channels.remove(ch.clone()) ?? ChannelState {}
+    let row_ix: Option<u64> = .None
+    for i in 0..cs.messages.len() {
+        if cs.messages[i].seq == seq { row_ix = .Some(i); break }
+    }
+    if row_ix is .Some(row) {
+        let view_h = s.tabs[tab].panes[pane].chat_view_h
+        let n_heights = s.tabs[tab].panes[pane].chat_heights.len()
+        let row_h = if row < n_heights { s.tabs[tab].panes[pane].chat_heights[row] } else { 0.0f32 }
+        let sum_before = loop (sum: f32 = 0.0, k: u64 = 0u64) {
+            if k >= row || k >= n_heights { break sum }
+            continue(sum + s.tabs[tab].panes[pane].chat_heights[k], k + 1u64)
         }
-    }
-    if self_low.len > 0u64 && low_author == self_low {
-        // Our own echoed message is never a highlight.
-        return (false, false)
-    }
-    for kw in s.settings.highlights {
-        let k = std.text.ascii_lower_str(kw.clone())
-        if k.len > 0u64 && low_text.contains(k) {
-            highlight = true
-            break
+        let total_scroll = s.tabs[tab].panes[pane].chat_total_h + CHAT_TAIL_TOP + CHAT_TAIL_BOTTOM
+        let top_fill = if view_h > total_scroll { view_h - total_scroll } else { 0.0f32 }
+        let max_scroll = if total_scroll > view_h { total_scroll - view_h } else { 0.0f32 }
+        let scroll_y = chat_anchor_scroll(s.tabs[tab].panes[pane], cs)
+        let row_top = top_fill + CHAT_TAIL_TOP + sum_before - scroll_y
+        let row_bottom = row_top + row_h
+        let top_obscure = CHAT_FADE_H * chat_top_fade_alpha(scroll_y, max_scroll)
+        let bottom_obscure = CHAT_FADE_H * chat_bottom_fade_alpha(scroll_y, max_scroll)
+        let margin = 6.0f32
+        let comfortably_visible = row_h > 0.0f32 && row_top >= top_obscure + margin && row_bottom <= view_h - bottom_obscure - margin
+        if !comfortably_visible {
+            let safe_top = CHAT_FADE_H + 12.0f32
+            let target_top = if view_h > 0.0f32 { view_h * 0.30f32 } else { safe_top }
+            if target_top < safe_top { target_top = safe_top }
+            if view_h > 0.0f32 && row_h > 0.0f32 {
+                if row_h > view_h - safe_top - 12.0f32 {
+                    target_top = safe_top
+                } else {
+                    let max_top = view_h - row_h - 12.0f32
+                    if target_top > max_top { target_top = max_top }
+                }
+            }
+            let target = ChatAnchor.Message { seq, offset: 0.0f32 - target_top }
+            let target_scroll = chat_anchor_scroll_for(s.tabs[tab].panes[pane], cs, target)
+            if std.f32.abs(target_scroll - scroll_y) > 0.5f32 {
+                start_chat_scroll_anim(mut s.tabs[tab].panes[pane], target, scroll_y, target_scroll)
+            } else {
+                cancel_chat_scroll_anim(mut s.tabs[tab].panes[pane])
+                s.tabs[tab].panes[pane].chat_anchor = target
+                chat_list_apply_anchor(mut s.tabs[tab].panes[pane], cs)
+            }
+        } else {
+            cancel_chat_scroll_anim(mut s.tabs[tab].panes[pane])
         }
+        let _ = sync_chat_jump(mut s.tabs[tab].panes[pane], cs)
+        s.flash_channel = ch.clone()
+        s.flash_seq = seq
+        s.flash_ticks = REVEAL_FLASH_TICKS
     }
-    (mention, highlight)
+    s.channels.insert(ch, move cs)
 }
 
-/// Ignore list match (case-insensitive exact login).
-pub fn is_ignored(s: AppState, author: str) -> bool {
-    let low_author = std.text.ascii_lower_str(author.clone())
-    for ig in s.settings.ignores {
-        let low_ig = std.text.ascii_lower_str(ig.clone())
-        if low_ig == low_author { return true }
-    }
-    false
-}
-
-pub fn sync_layout(s: AppState) -> LayoutFile {
+pub fn sync_layout(s: AppState, joined: Vec<str>) -> LayoutFile {
     let layout = LayoutFile {}
-    layout.channels = s.joined.clone()
+    layout.channels = joined.clone()
     let tabs: Vec<TabCfg> = []
     for t in s.tabs {
         let tc = TabCfg {}
@@ -402,15 +1578,9 @@ pub fn sync_layout(s: AppState) -> LayoutFile {
     layout
 }
 
-/// Build the initial state from persisted settings / layout / account.
-pub fn init_state(settings: Settings, layout: LayoutFile, account: AccountFile) -> AppState {
+fn init_client(settings: Settings, layout: LayoutFile) -> AppState {
     let s = AppState {}
     s.settings = settings.sanitized()
-    s.account_login = account.login.clone()
-    s.account_token = account.token.clone()
-    s.account_client_id = account.client_id.clone()
-    s.account_refresh = account.refresh.clone()
-
     // Joined channels.
     let chans = layout.channels
     for raw in chans {

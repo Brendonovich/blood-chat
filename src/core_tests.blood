@@ -1,0 +1,114 @@
+namespace blood_chat
+
+test "core retains 2000 messages and sequences independently per channel" {
+    let d = DaemonState {}
+    let _ = subscription(mut d, .Join { channel: "one" })
+    let _ = subscription(mut d, .Join { channel: "two" })
+    for i in 0..2003u64 {
+        let event = ingest(mut d, test_msg("one", "bob", "hi"))
+        assert event is .Some(.Message { msg }) && msg.seq == i + 1
+    }
+    assert d.channels.get_view("one") is .Some(c) && c.messages.len() == 2000 && c.messages[0].seq == 4 && c.messages[1999].seq == 2003
+    assert ingest(mut d, test_msg("two", "bob", "hi")) is .Some(.Message { msg }) && msg.seq == 1
+    let _ = subscription(mut d, .Leave { channel: "one" })
+    let _ = subscription(mut d, .Join { channel: "one" })
+    assert ingest(mut d, test_msg("one", "bob", "hi")) is .Some(.Message { msg }) && msg.seq == 2004
+}
+
+test "core rejects ignored logins before sequencing and classifies all accounts" {
+    let d = init_core(AccountFile { accounts: [
+        AccountEntry { login: "ada", token: "a" },
+        AccountEntry { login: "bob", token: "b" },
+    ], active_login: "bob" })
+    let _ = subscription(mut d, .Join { channel: "room" })
+    d.ignores = ["BOT"]
+    d.highlights = ["news"]
+    assert ingest(mut d, test_msg("room", "Bot", "ada")) is .None
+    let first = ingest(mut d, test_msg("room", "bot2", "hi ADA"))
+    assert first is .Some(.Message { msg }) && msg.seq == 1 && msg.mention && msg.highlight
+    let own = ingest(mut d, test_msg("room", "Ada", "Bob news"))
+    assert own is .Some(.Message { msg }) && !msg.mention && !msg.highlight
+    let keyword = ingest(mut d, test_msg("room", "eve", "NEWS"))
+    assert keyword is .Some(.Message { msg }) && !msg.mention && msg.highlight
+}
+
+test "core subscriptions survive until last watch and persistent join are gone" {
+    let d = DaemonState {}
+    assert subscription(mut d, .Watch { client: "a", channel: "#Room" }) is .Some(.Start { channel: "room" })
+    assert d.joined.len() == 0
+    assert subscription(mut d, .Join { channel: "room" }) is .None
+    assert subscription(mut d, .Watch { client: "b", channel: "room" }) is .None
+    assert subscription(mut d, .Unwatch { client: "a", channel: "room" }) is .None
+    assert subscription(mut d, .Leave { channel: "room" }) is .None
+    assert d.channels.contains("room") && d.joined.len() == 0
+    assert subscription(mut d, .Unwatch { client: "b", channel: "room" }) is .Some(.Stop { .. })
+    assert !d.channels.contains("room") && d.watches.len() == 0
+    assert ingest(mut d, test_msg("room", "bob", "late")) is .None
+}
+
+test "core active expiry falls back to first account and final expiry signs out" {
+    let d = init_core(AccountFile { accounts: [
+        AccountEntry { login: "ada", token: "ta", refresh: "ra" },
+        AccountEntry { login: "bob", token: "tb" },
+    ], active_login: "bob" })
+    let ev = reduce_worker(mut d, .AuthExpired { login: "Bob", message: "expired" })
+    assert ev is .Some(.Removed { active, accounts, .. }) && active == "ada" && accounts.len() == 1 && accounts[0].login == "ada"
+    assert d.retarget_writer && d.pending_account_save && d.account_token == "ta" && d.accounts[0].refresh == "ra"
+    d.retarget_writer = false
+    let _ = reduce_worker(mut d, .AuthExpired { login: "ada", message: "expired" })
+    assert d.retarget_writer && d.accounts.len() == 0 && d.active_login.len == 0 && d.account_token.len == 0
+}
+
+test "core writer drops stale sends on switch and preserves retries on refresh" {
+    let w = WriterState {}
+    assert writer_command(mut w, .Auth { login: "ada", token: "a" })
+    assert writer_command(mut w, .Send { login: "ada", channel: "room", text: "old" })
+    assert writer_command(mut w, .Auth { login: "ada", token: "new" })
+    assert w.pending.len() == 1 && w.token == "new"
+    assert writer_command(mut w, .Auth { login: "bob", token: "b" })
+    assert w.pending.len() == 0
+    assert writer_command(mut w, .Send { login: "ada", channel: "room", text: "late" })
+    assert w.pending.len() == 0
+    assert writer_command(mut w, .Send { login: "bob", channel: "room", text: "ok" })
+    assert w.pending.len() == 1 && w.pending[0].1 == "ok"
+    assert writer_command(mut w, .Auth { login: "", token: "" })
+    assert w.pending.len() == 0
+}
+
+test "core shared events leave unread and highlight counts local to each client" {
+    let (d, a) = init_session(Settings { highlights: ["news"] }, LayoutFile.defaults(), AccountFile {})
+    let b = init_client(Settings {}, LayoutFile.defaults())
+    toggle_pause(mut b, 0, 1)
+    let event = ingest(mut d, test_msg("forsen", "bob", "NEWS"))
+    let .Some(ev) = move event else { assert false; return }
+    project_event(mut a, ev.clone())
+    project_event(mut b, move ev)
+    assert a.channels.get_view("forsen") is .Some(c) && c.unread == 0 && c.unread_hl == 0 && c.messages[0].seq == 1
+    assert b.channels.get_view("forsen") is .Some(c) && c.unread == 1 && c.unread_hl == 1 && c.messages[0].seq == 1
+    clear_unread(mut a, "forsen")
+    assert b.channels.get_view("forsen") is .Some(c) && c.unread_hl == 1
+    toggle_pause(mut b, 0, 1)
+    assert b.channels.get_view("forsen") is .Some(c) && c.unread == 0 && c.unread_hl == 0
+}
+
+test "core rejects stale composer identity before queueing" {
+    let d = init_core(AccountFile { accounts: [
+        AccountEntry { login: "ada", token: "ta" },
+        AccountEntry { login: "bob", token: "tb" },
+    ] })
+    assert prepare_send(d, "ada", "room", "hello") is .Some(.Send { login: "ada", .. })
+    assert select_account(mut d, "bob")
+    assert prepare_send(d, "ada", "room", "hello") is .None
+}
+
+test "core merges metadata and deduplicates image demand across clients" {
+    let d = DaemonState {}
+    let ev = reduce_worker(mut d, .EmoteSet { channel: "room", scope: SCOPE_CHANNEL, provider: PROV_STV,
+        emotes: [EmoteDef { code: "Wave", url: "image" }] })
+    assert d.meta.emotes_channel.get_view("room") is .Some(ce) && ce.stv.contains("Wave")
+    assert ev is .Some(.EmoteSet { emotes, .. }) && emotes[0].url == "image"
+    assert begin_image_fetch(mut d, "image")
+    assert !begin_image_fetch(mut d, "image")
+    let _ = reduce_worker(mut d, .ImageFailed { key: "image" })
+    assert !d.requested_images.contains("image") && !begin_image_fetch(mut d, "image")
+}

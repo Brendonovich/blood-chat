@@ -1,0 +1,597 @@
+namespace blood_chat
+
+struct Dock {
+    link: u64
+    runner: ui.app.Runner<AppWin, Msg>
+    state: AppState = AppState {}
+    dir: str = ""
+    w: u32 = 0
+    h: u32 = 0
+    scale: u32 = 1
+    loaded: bool = false
+    ready: bool = false
+    watched: Vec<str> = []
+    pending: Vec<ui.engine.HostEvent> = []
+    user_pending: Vec<ui.engine.HostEvent> = []
+    dirty: bool = true
+    user_dirty: bool = false
+    user_rev: u64 = 0u64
+    user_w: u32 = 380
+    user_h: u32 = 520
+    tick: u64 = 0
+    motion_tick: u64 = 0
+}
+
+fn dock_channels(s: AppState) -> Vec<str> {
+    let channels: Vec<str> = []
+    let ch = active_channel(s)
+    if ch.len > 0u64 { channels.push(ch) }
+    channels
+}
+
+/// Collapse any saved desktop layout to the dock's single pane, keeping the
+/// active channel of the saved layout as the target.
+fn collapse_dock(mut s: AppState) {
+    let target = active_channel(s)
+    let panes: Vec<PaneState> = []
+    if target.len > 0u64 {
+        panes.push(PaneState { channel: target, paused: false, paused_seq: 0u64 })
+    }
+    let tabs: Vec<TabState> = []
+    if panes.len() > 0u64 {
+        tabs.push(TabState { panes: move panes, active: 0u64 })
+    }
+    s.tabs = move tabs
+    s.active_tab = 0u64
+}
+
+// Membership belongs to the daemon. Only the dock's single target needs a
+// history and a live subscription.
+fn reconcile(mut s: AppState, mut watched: Vec<str>) {
+    let wanted = dock_channels(s)
+    for ch in watched {
+        if !joined_contains(wanted, ch) {
+            s.outbox.push(.Unwatch { channel: ch.clone() })
+            let _ = s.channels.remove(ch.clone())
+        }
+    }
+    for ch in wanted {
+        if !joined_contains(watched, ch) {
+            let _ = add_channel(mut s, ch)
+            s.outbox.push(.Watch { channel: ch.clone() })
+        }
+    }
+    watched = move wanted
+}
+
+fn membership(mut s: AppState, move joined: Vec<str>) {
+    for ch in dock_channels(s) {
+        if !joined_contains(joined, ch) { remove_desktop_channel(mut s, ch) }
+    }
+    s.joined = move joined
+    if s.tabs.len() == 0 && s.joined.len() > 0 {
+        let ch = s.joined[0].clone()
+        open_channel(mut s, ch, 0, false)
+        s.pending_save = true
+    }
+}
+
+fn drain_dock(mut d: Dock, p: Pipe) {
+    let (initial, failed) = p.prefs.with_mutex { mut prefs =>
+        (std.mem.replace(mut prefs.initial, .None), std.mem.replace(mut prefs.failed, false))
+    }
+    if move initial is .Some(pair) {
+        let (settings, layout) = move pair
+        let old_hover = d.state.hover_probe_box.get()
+        if old_hover != 0 { std.hot.box_drop<HoverCard>(old_hover) }
+        d.loaded = true
+        d.state = init_client(settings, layout)
+        if layout.tabs.len() == 0 {
+            d.state.tabs = []
+            d.state.joined = []
+        } else {
+            collapse_dock(mut d.state)
+        }
+        reset_projection(mut d.state)
+        d.dirty = true
+        d.user_dirty = true
+    }
+    if !d.loaded { return }
+    if failed { toast(mut d.state, "Could not save dock layout"); d.dirty = true; d.user_dirty = true }
+    let (reset, events) = p.box.with_mutex { mut m =>
+        m.incoming_bytes = 0
+        (std.mem.replace(mut m.reset, false), std.mem.replace(mut m.incoming, Vec.new<ServerEvent>()))
+    }
+    if reset {
+        reset_projection(mut d.state)
+        d.ready = false
+        d.watched = []
+        d.dirty = true
+        d.user_dirty = true
+    }
+    for ev in move events {
+        d.dirty = true
+        d.user_dirty = true
+        if ev is .ChannelsChanged { joined } {
+            membership(mut d.state, joined.clone())
+            continue
+        }
+        if ev is .SnapshotEnd { channel: "" } { d.ready = true }
+        if ev is .AuthBrowser { .. } | .DeviceCode { .. } | .AuthFail { .. } { continue }
+        project_event(mut d.state, move ev)
+    }
+}
+
+fn submit_dock(mut d: Dock, p: Pipe) {
+    if d.state.pending_save {
+        d.state.pending_save = false
+        let layout = sync_layout(d.state, [])
+        p.prefs.with_mutex { mut prefs => prefs.save = .Some(move layout) }
+    }
+    // Drop desktop side effects, including its automatic watches. The dock
+    // owns subscription selection. Never forward authentication commands.
+    let commands = std.mem.replace(mut d.state.outbox, Vec.new<ClientCommand>())
+    if !d.ready { d.state.pending_images = Set.new<str>(); return }
+    for cmd in move commands {
+        if cmd is .Join { .. } | .Leave { .. } | .Send { .. } | .Subscribe { .. } | .RequestImage { .. } | .History { .. } {
+            d.state.outbox.push(move cmd)
+        }
+    }
+    reconcile(mut d.state, mut d.watched)
+    send_desktop(mut d.state, p.box)
+}
+
+fn dock_update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, ready: bool) {
+    if msg is .OpenSettings | .AccountSignIn | .AccountUseToken | .AccountSelect { .. } | .AccountSignOut { .. } | .OpenAuthUrl | .ExportSettings | .ImportSettings {
+        s.tab_menu_open = false
+        toast(mut s, "Manage settings and accounts in Blood Chat")
+        return
+    }
+    if msg is .OpenSearch | .OpenSplitPicker | .ToggleTabMenu | .CloseTabMenu | .SelectTab { .. } | .CloseTab { .. } | .ClosePane { .. } {
+        return
+    }
+    if msg is .OpenNewTabPicker {
+        if s.tabs.len() > 0u64 { return }
+        s.modal = Modal.ChannelPicker
+        s.picker_new_tab = true
+        s.picker_retarget = false
+        s.join_input.set("")
+        return
+    }
+    if !ready && (msg is .JoinButton | .JoinInputSubmit | .LeaveChannel { .. } | .ComposerSubmit { .. }) {
+        toast(mut s, "Start Blood Chat or its daemon")
+        return
+    }
+    if msg is .ComposerSubmit { .. } && !is_signed_in(s) {
+        toast(mut s, "Sign in via Blood Chat")
+        return
+    }
+    update(mut s, move msg, mut cmds)
+}
+
+@export("dock_create")
+pub fn create() -> u64 {
+    let link = provide { LocalHost, std.sys.Host, std.sys.Threads.Live } { start_link() }
+    if link == 0 { return 0 }
+    let state = AppState {}
+    reset_projection(mut state)
+    std.hot.box_new<Dock>(Dock { link, state, runner: ui.app.Runner.open_headless<AppWin, Msg>(.Scale1x) })
+}
+
+@export("dock_resources")
+pub fn resources(id: u64, path: [u8]) -> i32 {
+    let dir = std.text.from_utf8_slice(path) ?? ""
+    if dir.len == 0 { return -1 }
+    let .Some(d) = std.hot.try_box_take<Dock>(id) else { return -1 }
+    d.dir = move dir
+    std.hot.box_put<Dock>(id, move d)
+    1
+}
+
+@export("dock_event")
+pub fn input(id: u64, kind: u32, mods: u32, a: i32, b: i32) -> i32 {
+    let .Some(ev) = obs_dock.translate(kind, mods, a, b) else { return 1 }
+    let .Some(d) = std.hot.try_box_take<Dock>(id) else { return -1 }
+    let n = d.pending.len()
+    if n > 0 && ev.kind == ui.engine.EV_MOVE && d.pending[n - 1].kind == ev.kind {
+        d.pending[n - 1] = ev
+    } else if n < 256 { d.pending.push(ev) }
+    d.dirty = true
+    std.hot.box_put<Dock>(id, move d)
+    1
+}
+
+fn draw_dock_empty(s: AppState, mut v: ui.View<Msg>) {
+    let waiting = s.status_text == "Connecting to chat daemon…"
+    let title = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
+    let sub = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        v.text("title", if waiting { "Waiting for Blood Chat" } else { "No joined channels" }, title)
+        if waiting {
+            v.text("hint", "Start Blood Chat to connect.", sub)
+        } else {
+            chip(mut v, "join", "Join a channel", 2u8, .OpenNewTabPicker)
+        }
+    }
+}
+
+fn draw_dock_pane_header(s: AppState, mut v: ui.View<Msg>, ti: u64, pi: u64, pane: PaneState) {
+    let h_st = v.style(ui.Style { bg: .Some(col_surface()), pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+    v.row("pane_head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, style: h_st }) { mut v =>
+        let name_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(col_hover()), radius: 4.0,
+            pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 },
+        })
+        v.row("name_btn", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, gap: 4.0, align: .Center, style: name_st }) { mut v =>
+            v.on_click(.OpenPaneChannelPicker { tab: ti, pane: pi })
+            let nm = display_name_for(s, pane.channel.clone())
+            v.text("name", nm, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
+            v.icon("chev", "chevron.down", ui.Size.new(7.0, 7.0), icon_spec(col_dim()))
+        }
+        let is_live = if s.channels.get_view(pane.channel) is .Some(cs) { cs.live } else { false }
+        if is_live {
+            let dot_st = v.style(ui.Style { bg: .Some(col_live()), radius: 3.0 })
+            v.rect("live_dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+        }
+        if pane.paused {
+            let paused_st = v.style(ui.Style {
+                bg: .Some(ui.Color.over_srgb(col_surface(), col_accent(), 0.14)), radius: 4.0,
+                border_w: 0.5, border: .Some(ui.Color.over_srgb(col_surface(), col_accent(), 0.30)),
+                pad: ui.Insets.xy(4.0, 1.0),
+            })
+            v.col("paused_pill", ui.Box { w: .Hug, h: .Hug, style: paused_st }, |mut v| {
+                v.text("t", "Paused", v.style(ui.Style { font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD), color: .Some(col_accent_soft()) }))
+            })
+        }
+        v.space()
+    }
+    inset_hairline(mut v, "pane_rule", 0.0)
+}
+
+fn draw_dock_panes(s: AppState, mut v: ui.View<Msg>, main_w: f32, mut hover: HoverCard) {
+    let ti = active_tab_index(s)
+    if ti >= s.tabs.len() || s.tabs[ti].panes.len() == 0u64 {
+        draw_dock_empty(s, mut v)
+        return
+    }
+    let pane = s.tabs[ti].panes[0u64]
+    let pane_st = v.style(ui.Style {
+        radius: 8.0, pad: ui.Insets.all(0.5),
+        gradient: .Some(hex_edge_grad(hex_edge_top(), hex_edge_bottom())),
+        shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.20,
+    })
+    let pane_body_st = v.style(ui.Style {
+        bg: .Some(col_bg()), radius: 7.5, clip_children: true,
+    })
+    v.col("panes", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        v.col_ix(0u64, ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
+            v.on_click(.SelectPane { tab: ti, pane: 0u64 })
+            v.col("pane_body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_body_st }) { mut v =>
+                draw_dock_pane_header(s, mut v, ti, 0u64, pane)
+                draw_chat(s, mut v, ti, 0u64, pane, true, main_w, mut hover, 0.5f32, 28.5f32)
+                draw_composer(s, mut v, ti, 0u64, pane)
+            }
+        }
+    }
+}
+
+fn draw_dock_channel_picker(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
+    let st = modal_card_st(mut v)
+    let retarget = s.picker_retarget
+    let title = if retarget { "Change channel" } else { "Join a channel" }
+    let sub = if retarget { "Pick a channel for this pane" } else { "Pick or enter a channel" }
+    let placeholder = if retarget { "Channel name" } else { "Join channel" }
+    let cur = if retarget && s.picker_target_tab < s.tabs.len() && s.picker_target_pane < s.tabs[s.picker_target_tab].panes.len() {
+        s.tabs[s.picker_target_tab].panes[s.picker_target_pane].channel.clone()
+    } else { "" }
+    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 400.0) }, h: .Fixed { pt: card_h(vh, 420.0) }, gap: 10.0, style: st }) { mut v =>
+        modal_title_row(mut v, title, sub)
+        let input_st = modal_input_style(mut v, s, s.join_input.value.len)
+        v.row("join_row", ui.Box { w: .Fill, h: .Fixed { pt: INPUT_H }, gap: 6.0, align: .Center }) { mut v =>
+            v.text_field("join_input", placeholder, s.join_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: INPUT_H }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: input_st }, |move change| .FieldChanged { which: FIELD_JOIN, change })
+            reset_blink_on_focus(mut v)
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, .JoinInputSubmit)
+            chip(mut v, "join_btn", "Join", 2u8, .JoinButton)
+        }
+        section_label(mut v, "JOINED CHANNELS")
+        v.scroll("picker_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
+            for i in 0..s.joined.len() {
+                let ch = s.joined[i].clone()
+                if retarget && ch == cur { continue }
+                let row_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 6.0,
+                    border_w: 0.5, border: .Some(ui.Color.clear()), hover_border: .Some(col_border()),
+                    pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 },
+                })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+                    v.on_click(.PickChannel { channel: ch.clone() })
+                    v.text("name", display_name_for(s, ch.clone()), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                    v.space()
+                    v.icon("chev", "chevron.right", ui.Size.new(10.0, 10.0), icon_spec(col_faint()))
+                }
+            }
+        })
+    }
+}
+
+fn draw_dock_channel_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
+    let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.80)), overlay: true, blocks_input: true })
+    let center_st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 22.0, right: 8.0, bottom: 22.0 } })
+    v.stack("modal", ui.Box { w: .Fill, h: .Fill, style: scrim_st }, |mut v| {
+        v.col("center", ui.Box { w: .Fill, h: .Fill, style: center_st }, |mut v| {
+            v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                draw_dock_channel_picker(s, mut v, vw, vh)
+            })
+        })
+    })
+}
+
+fn draw_dock_main(s: AppState, mut v: ui.View<Msg>) {
+    let vw = v.vp().w
+    let vh = v.vp().h
+    let root_st = v.style(ui.Style { bg: .Some(col_root()) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            let body_st = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: body_st }) { mut v =>
+                v.stack("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                    let hover = HoverCard {}
+                    draw_dock_panes(s, mut v, vw - 16.0, mut hover)
+                    store_hover_probe(s, hover)
+                    draw_hover_overlay(s, mut v, hover)
+                })
+            }
+        }
+        if s.modal is Modal.ChannelPicker {
+            draw_dock_channel_modal(s, mut v, vw, vh)
+        } else if s.modal is Modal.Emotes {
+            draw_modal(s, mut v, vw, vh)
+        }
+        if s.toast_ticks > 0u64 && s.toast.len > 0u64 {
+            draw_toast(s, mut v, vw, vh)
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Escape)
+    let auto_ch: u32 = 32u32
+    while auto_ch <= 126u32 {
+        if auto_ch == 32u32 {
+            v.key(ui.KeyIn.Space, ui.Mods {}, .ComposerType { ch: 32u32 })
+            v.key(ui.KeyIn.Space, ui.Mods { shift: true }, .ComposerType { ch: 32u32 })
+        } else {
+            v.key(ui.KeyIn.Char { ch: auto_ch }, ui.Mods {}, .ComposerType { ch: auto_ch })
+            v.key(ui.KeyIn.Char { ch: auto_ch }, ui.Mods { shift: true }, .ComposerType { ch: auto_ch })
+        }
+        auto_ch += 1u32
+    }
+    v.reads_viewport = true
+}
+
+fn draw_dock(id: AppWin, s: AppState, mut v: ui.View<Msg>) {
+    match id {
+        .Main => draw_dock_main(s, mut v),
+        .Tooltip | .User => draw_user_window(s, mut v),
+    }
+}
+
+fn turn(mut d: Dock) -> bool needs { ui.WindowHost } {
+    let w = d.w.to_f32()
+    let h = d.h.to_f32()
+    let uw = d.user_w.to_f32()
+    let uh = d.user_h.to_f32()
+    let ready = d.ready
+    d.runner.next(mut d.state,
+        |s, mut sh| {
+            sh.window(AppWin.Main, "Blood Chat", w, h)
+            if s.user_window.open && uw >= 10.0 && uh >= 10.0 {
+                sh.window(AppWin.User, "User Info", uw, uh)
+            }
+        },
+        draw_dock,
+        |mut s, move msg, mut cmds| { dock_update(mut s, move msg, mut cmds, ready) })
+}
+
+fn ensure_scale(mut d: Dock, scale: u32) -> bool needs { ui.WindowHost } {
+    if scale != 1 && scale != 2 { return false }
+    if scale == d.scale { return true }
+    d.runner.close()
+    d.state.images = Map.new<str, EmoteImage>()
+    let backing = if scale == 1 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
+    d.runner = ui.app.Runner.open_headless<AppWin, Msg>(backing)
+    d.scale = scale
+    d.dirty = true
+    d.user_dirty = d.state.user_window.open
+    true
+}
+
+fn install_fonts(mut d: Dock) needs { ui.WindowHost } {
+    // Qt owns scheduling. Never wait for a host event during a turn.
+    d.runner.set_idle_wait_ms(0)
+    let fonts = ui.app.FontSet.new()
+    fonts.add(FACE_INTER_440, cat2(d.dir, "/fonts/Inter-440.ttf"))
+    fonts.add(FACE_INTER_500, cat2(d.dir, "/fonts/Inter-500.ttf"))
+    fonts.add(FACE_INTER_530, cat2(d.dir, "/fonts/Inter-530.ttf"))
+    d.runner.set_fonts(move fonts)
+}
+
+fn render(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 needs { ui.WindowHost, std.sys.Clock } {
+    if d.dir.len == 0 || w < 10 || h < 10 || w > 8192 || h > 8192 || (scale != 1 && scale != 2) { return -2 }
+    if dst.len != w.to_u64() * h.to_u64() * scale.to_u64() * scale.to_u64() * 4 { return -2 }
+    drain_dock(mut d, p)
+    if !ensure_scale(mut d, scale) { return -2 }
+    let host = d.runner.window_handle(AppWin.Main)
+    if w != d.w || h != d.h {
+        d.w = w
+        d.h = h
+        if host != 0 && !obs_dock.resize_host(host, w, h) { return -3 }
+        d.dirty = true
+    }
+    if host == 0 {
+        install_fonts(mut d)
+        if !turn(mut d) { return -4 }
+    }
+    let now = now_ns()
+    if now >= d.motion_tick && (chat_scroll_anim_active(d.state) || chat_jump_anim_active(d.state)) {
+        d.motion_tick = now + 16000000
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut d.state, .ScrollAnim, mut cmds)
+        d.dirty = true
+    }
+    if now >= d.tick {
+        d.tick = now + 50000000
+        let toast_ticks = d.state.toast_ticks
+        let phase = d.state.hover_tip.phase
+        let blink = caret_blink_on(d.state)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut d.state, .Tick, mut cmds)
+        if blink != caret_blink_on(d.state) || (toast_ticks > 0 && d.state.toast_ticks == 0) || phase != d.state.hover_tip.phase {
+            d.dirty = true
+        }
+        for key in d.state.visible_images {
+            if d.state.images.get_view(key) is .Some(im) && im.pixels.len() > 1 { d.dirty = true; break }
+        }
+        process_image_animations(mut d.state, mut d.runner)
+    }
+    if d.state.pending_uploads.len() > 0 {
+        process_uploads(mut d.state, mut d.runner)
+        d.dirty = true
+    }
+    if !d.dirty { submit_dock(mut d, p); return 0 }
+    let user_changed = d.state.user_window.open && d.state.user_revision != d.user_rev
+    let target = d.runner.window_handle(AppWin.Main)
+    for ev in d.pending { if !obs_dock.enqueue(target, ev) { return -7 } }
+    d.pending.clear()
+    sync_chat_panes(mut d.state, mut d.runner, false)
+    d.runner.invalidate(AppWin.Main)
+    if user_changed { d.runner.invalidate(AppWin.User) }
+    if !turn(mut d) { return -4 }
+    sync_chat_panes(mut d.state, mut d.runner, true)
+    submit_dock(mut d, p)
+    d.runner.invalidate(AppWin.Main)
+    if !turn(mut d) { return -5 }
+    if ui.WindowHost.read_pixels(target, mut dst) != dst.len() { return -6 }
+    d.dirty = false
+    if d.state.user_window.open && d.state.user_revision != d.user_rev {
+        d.user_dirty = true
+        d.user_rev = d.state.user_revision
+    } else if !d.state.user_window.open {
+        d.user_dirty = false
+        d.user_rev = d.state.user_revision
+    }
+    1
+}
+
+fn render_user(mut d: Dock, p: Pipe, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 needs { ui.WindowHost, std.sys.Clock } {
+    if d.dir.len == 0 || w < 10 || h < 10 || w > 8192 || h > 8192 || (scale != 1 && scale != 2) { return -2 }
+    if dst.len != w.to_u64() * h.to_u64() * scale.to_u64() * scale.to_u64() * 4 { return -2 }
+    drain_dock(mut d, p)
+    if !d.state.user_window.open {
+        d.dirty = true
+        d.user_dirty = false
+        d.user_rev = d.state.user_revision
+        return 0
+    }
+    if !ensure_scale(mut d, scale) { return -2 }
+    let host = d.runner.window_handle(AppWin.User)
+    if w != d.user_w || h != d.user_h {
+        d.user_w = w
+        d.user_h = h
+        if host != 0 && !obs_dock.resize_host(host, w, h) { return -3 }
+        d.user_dirty = true
+    }
+    if host == 0 {
+        if d.runner.window_handle(AppWin.Main) == 0 { install_fonts(mut d) }
+        d.user_dirty = true
+        if !turn(mut d) { return -4 }
+    }
+    let target = d.runner.window_handle(AppWin.User)
+    if target == 0 { return 0 }
+    let had_action = false
+    for ev in d.user_pending {
+        if ev.kind != ui.engine.EV_MOVE { had_action = true }
+        if !obs_dock.enqueue(target, ev) { return -7 }
+    }
+    d.user_pending.clear()
+    if had_action { d.dirty = true }
+    if !d.user_dirty && !had_action {
+        submit_dock(mut d, p)
+        return 0
+    }
+    if had_action { d.runner.invalidate(AppWin.Main) }
+    d.runner.invalidate(AppWin.User)
+    if !turn(mut d) { return -4 }
+    if !d.state.user_window.open {
+        d.dirty = true
+        d.user_dirty = false
+        d.user_rev = d.state.user_revision
+        submit_dock(mut d, p)
+        return 0
+    }
+    let target2 = d.runner.window_handle(AppWin.User)
+    if target2 == 0 { return -6 }
+    if ui.WindowHost.read_pixels(target2, mut dst) != dst.len() { return -6 }
+    d.user_dirty = false
+    d.user_rev = d.state.user_revision
+    submit_dock(mut d, p)
+    1
+}
+
+@export("dock_user_open")
+pub fn user_open(id: u64) -> i32 {
+    let .Some(d) = std.hot.try_box_take<Dock>(id) else { return 0 }
+    let open = d.loaded && d.state.user_window.open && d.dir.len > 0
+    std.hot.box_put<Dock>(id, move d)
+    if open { 1 } else { 0 }
+}
+
+@export("dock_user_close")
+pub fn user_close(id: u64) -> i32 {
+    let .Some(d) = std.hot.try_box_take<Dock>(id) else { return -1 }
+    close_user_window(mut d.state)
+    d.dirty = true
+    d.user_dirty = false
+    d.user_rev = d.state.user_revision
+    std.hot.box_put<Dock>(id, move d)
+    0
+}
+
+@export("dock_user_event")
+pub fn user_event(id: u64, kind: u32, mods: u32, a: i32, b: i32) -> i32 {
+    let .Some(ev) = obs_dock.translate(kind, mods, a, b) else { return 1 }
+    let .Some(d) = std.hot.try_box_take<Dock>(id) else { return -1 }
+    let n = d.user_pending.len()
+    if n > 0 && ev.kind == ui.engine.EV_MOVE && d.user_pending[n - 1].kind == ev.kind {
+        d.user_pending[n - 1] = ev
+    } else if n < 256 { d.user_pending.push(ev) }
+    d.user_dirty = true
+    std.hot.box_put<Dock>(id, move d)
+    1
+}
+
+@export("dock_user_frame")
+pub fn user_frame(id: u64, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 {
+    let .Some(d) = std.hot.try_box_take<Dock>(id) else { return -1 }
+    let link = std.hot.box_take<Link>(d.link)
+    let result = provide { ui.WindowHost, std.sys.Clock.Live } { render_user(mut d, link.pipe, w, h, scale, mut dst) }
+    std.hot.box_put<Link>(d.link, move link)
+    std.hot.box_put<Dock>(id, move d)
+    result
+}
+
+@export("dock_frame")
+pub fn frame(id: u64, w: u32, h: u32, scale: u32, mut dst: [u8]) -> i32 {
+    let .Some(d) = std.hot.try_box_take<Dock>(id) else { return -1 }
+    let link = std.hot.box_take<Link>(d.link)
+    let result = provide { ui.WindowHost, std.sys.Clock.Live } { render(mut d, link.pipe, w, h, scale, mut dst) }
+    std.hot.box_put<Link>(d.link, move link)
+    std.hot.box_put<Dock>(id, move d)
+    result
+}
+
+@export("dock_destroy")
+pub fn destroy(id: u64) {
+    let .Some(d) = std.hot.try_box_into_inner<Dock>(id) else { return }
+    stop_link(std.hot.box_into_inner<Link>(d.link))
+    let hover = d.state.hover_probe_box.get()
+    if hover != 0 { std.hot.box_drop<HoverCard>(hover) }
+    provide { ui.WindowHost } { d.runner.close() }
+}

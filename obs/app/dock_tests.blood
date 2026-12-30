@@ -1,0 +1,77 @@
+namespace blood_chat
+
+test "dock collapses saved tabs and retargets its single pane from the pane name" {
+    let s = init_client(Settings {}, LayoutFile {
+        tabs: [
+            TabCfg { panes: [PaneCfg { channel: "one" }, PaneCfg { channel: "two" }] },
+            TabCfg { panes: [PaneCfg { channel: "three" }] },
+        ],
+        active_tab: 1,
+    })
+    collapse_dock(mut s)
+    assert s.tabs.len() == 1 && s.tabs[0].panes.len() == 1 && active_channel(s) == "three"
+    membership(mut s, ["one", "two", "three"])
+    let watched: Vec<str> = []
+    reconcile(mut s, mut watched)
+    assert s.outbox.len() == 1 && s.outbox[0] is .Watch { channel: "three" }
+    s.outbox = []
+    let cmds = ui.Cmds.new<Msg>()
+    dock_update(mut s, .OpenPaneChannelPicker { tab: 0, pane: 0 }, mut cmds, true)
+    assert s.modal is .ChannelPicker && s.picker_retarget
+    dock_update(mut s, .PickChannel { channel: "one" }, mut cmds, true)
+    reconcile(mut s, mut watched)
+    assert s.outbox.len() == 2 && s.outbox[0] is .Unwatch { channel: "three" } && s.outbox[1] is .Watch { channel: "one" }
+    assert s.tabs.len() == 1 && s.tabs[0].panes.len() == 1 && active_channel(s) == "one"
+    assert sync_layout(s, []).tabs[0].panes.len() == 1
+    assert sync_layout(s, []).channels.len() == 0
+}
+
+test "dock ignores tab and settings actions" {
+    let s = init_client(Settings {}, LayoutFile { tabs: [TabCfg { panes: [PaneCfg { channel: "studio" }] }] })
+    let cmds = ui.Cmds.new<Msg>()
+    dock_update(mut s, .OpenSearch, mut cmds, true)
+    dock_update(mut s, .OpenSplitPicker, mut cmds, true)
+    dock_update(mut s, .ToggleTabMenu, mut cmds, true)
+    dock_update(mut s, .CloseTab { ix: 0 }, mut cmds, true)
+    dock_update(mut s, .OpenSettings, mut cmds, true)
+    assert s.modal is .None && !s.tab_menu_open && s.tabs.len() == 1 && s.tabs[0].panes.len() == 1
+    assert s.outbox.len() == 0
+}
+
+test "dock accepts the daemon sender and preserves signed out drafts" {
+    let s = init_client(Settings {}, LayoutFile { channels: ["studio"] })
+    let cmds = ui.Cmds.new<Msg>()
+    composer_set(mut s, "studio", "hello")
+    dock_update(mut s, .ComposerSubmit { channel: "studio" }, mut cmds, true)
+    dock_update(mut s, .OpenSettings, mut cmds, true)
+    assert s.modal is .None && s.outbox.len() == 0 && composer_text(s, "studio") == "hello"
+    project_event(mut s, .AccountsChanged { accounts: [PublicAccount { login: "host" }], active: "host", client_id: "", reset_badges: false, reset_emotes: false, validated: false })
+    dock_update(mut s, .ComposerSubmit { channel: "studio" }, mut cmds, true)
+    assert s.outbox.len() == 1 && s.outbox[0] is .Send { expected_login: "host", command_id: 1, text: "hello", .. }
+    project_event(mut s, .SendQueued { command_id: 1 })
+    assert composer_text(s, "studio") == ""
+}
+
+
+test "dock opens the same session profile used by the desktop" {
+    let s = init_client(Settings {}, LayoutFile { channels: ["studio"], tabs: [TabCfg { panes: [PaneCfg { channel: "studio" }] }] })
+    let m = ChatMessage {
+        seq: 1u64, id: "1".clone(), channel: "studio".clone(), author: "guest".clone(),
+        display: "Guest".clone(), color: 0u32, badges: [], text: "hello dock".clone(),
+        emotes: "".clone(), time: "12:00".clone(),
+    }
+    project_message(mut s, move m)
+    let cmds = ui.Cmds.new<Msg>()
+    dock_update(mut s, .OpenUser { login: "guest".clone(), channel: "studio".clone() }, mut cmds, true)
+    assert s.user_window.open && s.user_window.login == "guest" && s.user_window.message_count == 1u64
+    dock_update(mut s, .CloseUserWindow, mut cmds, true)
+    assert !s.user_window.open
+}
+
+test "dock removes stale saved panes without rejoining them" {
+    let s = init_client(Settings {}, LayoutFile { tabs: [TabCfg { panes: [PaneCfg { channel: "old" }] }] })
+    membership(mut s, ["current", "other"])
+    assert active_channel(s) == "current" && s.outbox.len() == 0
+    membership(mut s, [])
+    assert s.tabs.len() == 0 && s.outbox.len() == 0
+}

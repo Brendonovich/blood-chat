@@ -1,0 +1,123 @@
+namespace blood_chat
+
+shareable extern service LocalHost {
+    fn uid() -> u32 = "bc_ipc_uid"
+    fn directory(path: [u8]) -> i32 = "bc_ipc_directory"
+    fn reap(pid: u32) -> i32 = "bc_ipc_reap"
+    fn buffer(fd: i32, bytes: i32) -> i32 = "bc_ipc_buffer"
+}
+
+fn runtime_dir() -> str needs { std.sys.Env, LocalHost } {
+    let dir = cat2(data_dir(), "/run")
+    if std.os.target() is .Windows || dir.len <= 96 { return dir }
+    "/tmp/blood-chat-${LocalHost.uid()}"
+}
+
+fn socket_path() -> str needs { std.sys.Env, LocalHost } {
+    if std.os.target() is .Windows { return cat2(runtime_dir(), "/chat.addr") }
+    cat2(runtime_dir(), "/chat")
+}
+
+fn publish_addr(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.bytes.of_str(text)
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())?; true } catch { _ => false }
+}
+
+fn prepare_runtime() -> bool needs { std.sys.Env, std.sys.Fs, LocalHost } {
+    ensure_dir(data_dir())
+    let dir = runtime_dir()
+    LocalHost.directory(dir) == 1
+}
+
+fn configure_peer(fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Unix, LocalHost } {
+    if std.os.target() is .Windows {
+        return try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { _ => false }
+    }
+    let peer = try { std.sys.Unix.peer(fd)? } catch { _ => return false }
+    if peer.uid() != LocalHost.uid() { return false }
+    let _ = LocalHost.buffer(fd.borrow().raw_fd(), 1048576)
+    try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { _ => false }
+}
+
+const MAX_FRAME: u64 = 4194304
+const MAX_PENDING: u64 = 16777216
+const STALL_NS: u64 = 10000000000
+
+struct Wire {
+    rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    scanned: u64 = 0
+    tx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    sent: u64 = 0
+    partial_since: u64 = 0
+    blocked_since: u64 = 0
+    last_read: u64 = 0
+    ready: bool = false
+    closing: bool = false
+}
+
+fn enqueue_line(mut io: Wire, text: str, now: u64) -> bool {
+    if text.len == 0 || text.len > MAX_FRAME { return false }
+    if io.tx.len() + text.len + 1 > MAX_PENDING {
+        if io.tx.len() - io.sent + text.len + 1 > MAX_PENDING { return false }
+        let rest = std.bytes.Bytes.with_capacity(io.tx.len() - io.sent)
+        rest.push_bytes(io.tx.view_of()[io.sent..io.tx.len()])
+        io.tx = move rest
+        io.sent = 0
+    }
+    if io.tx.len() == 0 { io.blocked_since = now }
+    io.tx.push_bytes(text)
+    io.tx.push_bytes("\n")
+    true
+}
+
+fn flush_wire(mut io: Wire, fd: std.os.Fd, now: u64) -> bool needs { std.sys.Net } {
+    if io.tx.len() == 0 { return !io.closing }
+    if now - io.blocked_since > STALL_NS { return false }
+    // Drain as much of the pending frame batch as the socket accepts in one turn.
+    // Sending once and sleeping the daemon's 10 ms poll made large snapshots take
+    // hundreds of milliseconds even though encoding them was cheap.
+    while io.sent < io.tx.len() {
+        let n = try { std.sys.Net.send_from(fd, io.tx, io.sent)? } catch {
+            e => return e.kind is .WouldBlock,
+        }
+        if n == 0 { return false }
+        io.blocked_since = now
+        io.sent += n
+    }
+    io.sent = 0
+    io.tx = std.bytes.Bytes.with_capacity(4096)
+    !io.closing
+}
+
+fn read_wire(mut io: Wire, fd: std.os.Fd, now: u64) -> bool needs { std.sys.Net } {
+    if io.partial_since != 0 && now - io.partial_since > STALL_NS { return false }
+    if io.last_read != 0 && now - io.last_read > (if io.ready { 30000000000u64 } else { 5000000000u64 }) { return false }
+    if io.rx.len() > io.scanned { return true }
+    let n = try { std.sys.Net.recv_upto(fd, mut io.rx, 1048576)? } catch {
+        e => return e.kind is .WouldBlock,
+    }
+    if n == 0 { return false }
+    io.last_read = now
+    true
+}
+
+// None = incomplete. Empty = invalid UTF-8, empty record or oversized frame.
+// Scan only the new suffix even when a snapshot arrives in many pieces.
+fn next_record(mut io: Wire, now: u64) -> Option<str> {
+    let bytes = io.rx.view_of()
+    let end = io.scanned
+    while end < bytes.len && bytes[end] != 10u8 { end += 1 }
+    if end > MAX_FRAME { return .Some("") }
+    if end == bytes.len {
+        io.scanned = end
+        if end > 0 && io.partial_since == 0 { io.partial_since = now }
+        return .None
+    }
+    let line = std.text.from_utf8_slice(bytes[0..end]) ?? ""
+    let rest = std.bytes.Bytes.with_capacity(bytes.len - end)
+    if end + 1 < bytes.len { rest.push_bytes(bytes[end + 1..bytes.len]) }
+    io.rx = move rest
+    io.scanned = 0
+    io.partial_since = 0
+    .Some(line)
+}

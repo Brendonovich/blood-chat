@@ -1,0 +1,191 @@
+namespace blood_chat
+
+struct WorkerQueues {
+    cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>
+    send_q: std.sync.Shared<std.sync.Mutex<Vec<SendCmd>>>
+    img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>
+    auth_q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>
+    meta_q: std.sync.Shared<std.sync.Mutex<Vec<MetaCmd>>>
+    evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>
+}
+
+fn worker_queues() -> WorkerQueues {
+    WorkerQueues {
+        cmd_q: std.sync.Shared.new_mutex(Vec.new<UiCmd>()),
+        send_q: std.sync.Shared.new_mutex(Vec.new<SendCmd>()),
+        img_q: std.sync.Shared.new_mutex(Vec.new<ImageCmd>()),
+        auth_q: std.sync.Shared.new_mutex(Vec.new<AuthCmd>()),
+        meta_q: std.sync.Shared.new_mutex(Vec.new<MetaCmd>()),
+        evt_q: std.sync.Shared.new_mutex(Vec.new<UiEvent>()),
+    }
+}
+
+fn release_workers(move w: WorkerQueues) {
+    let WorkerQueues { cmd_q, send_q, img_q, auth_q, meta_q, evt_q } = move w
+    cmd_q.release_mutex()
+    send_q.release_mutex()
+    img_q.release_mutex()
+    auth_q.release_mutex()
+    meta_q.release_mutex()
+    evt_q.release_mutex()
+}
+
+fn start_core(d: DaemonState, w: WorkerQueues) {
+    // Initial worker requests.
+    for ch in d.joined { w.cmd_q.with_mutex { mut items => items.push(UiCmd.Join { channel: ch.clone() }) } }
+    w.meta_q.with_mutex { mut items => items.push(MetaCmd.Globals) }
+    for acc in d.accounts {
+        w.auth_q.with_mutex { mut items => items.push(AuthCmd.Token { token: acc.token.clone(), client_id: acc.client_id.clone(), refresh: acc.refresh.clone(), login: acc.login.clone() }) }
+    }
+    if d.active_login.len > 0 { writer_auth(d, w.send_q) }
+}
+
+// Only this adapter handles worker payloads. Desktop update consumes projected
+// state and writes to its command outbox.
+fn pump_client(mut s: AppState, mut d: DaemonState, w: WorkerQueues, id: str) {
+    loop {
+        let commands = std.mem.replace(mut s.outbox, Vec.new<ClientCommand>())
+        for cmd in move commands { handle_command(mut d, w, id, move cmd) }
+        let events = drain_events(mut d, id)
+        for ev in move events { project_event(mut s, move ev) }
+        if s.outbox.len() == 0 { break }
+    }
+}
+
+fn local_update(mut s: AppState, mut d: DaemonState, move msg: Msg, mut cmds: ui.Cmds<Msg>, w: WorkerQueues) {
+    if msg is .Tick {
+        tick_core(mut d, w)
+        pump_client(mut s, mut d, w, "desktop")
+    }
+    update(mut s, move msg, mut cmds)
+    pump_client(mut s, mut d, w, "desktop")
+}
+
+fn desktop_session(settings: Settings, layout: LayoutFile, account: AccountFile, w: WorkerQueues) -> (DaemonState, AppState) {
+    let s = init_client(settings, layout)
+    s.follow_joined = true
+    let d = init_core(account)
+    for ch in s.joined { let _ = subscription(mut d, .Join { channel: ch.clone() }) }
+    s.outbox.push(.Hello { version: PROTOCOL_VERSION })
+    s.outbox.push(.Subscribe { channels: s.joined.clone() })
+    queue_rules(mut s)
+    pump_client(mut s, mut d, w, "desktop")
+    (move d, move s)
+}
+
+fn tick_core(mut d: DaemonState, w: WorkerQueues) {
+    d.frame_count += 1
+    let events = w.evt_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<UiEvent>()) }
+    for ev in move events {
+        // The auth worker is serial. A private marker separates startup
+        // validation from the interactive request queued behind it.
+        if ev is .LoginStarted {
+            d.login_started = true
+            d.auth_waiting = !d.cancelling_login
+            continue
+        }
+        if ev is .AuthCancelled {
+            d.cancelling_login = false
+            d.login_started = false
+            continue
+        }
+        if d.login_started && d.cancelling_login && (ev is .AuthOk { .. } | .AuthBrowser { .. } | .DeviceCode { .. } | .AuthFail { .. }) { continue }
+        let finished = d.login_started && (ev is .AuthOk { .. } | .AuthFail { .. })
+        let event = reduce_worker(mut d, move ev)
+        dispatch(mut d, move event, w)
+        if finished { d.auth_owner = ""; d.login_started = false }
+    }
+    sync_badge_requests(mut d, w.auth_q)
+    sync_twitch_emote_requests(mut d, w.auth_q)
+    sync_live_requests(mut d, w.meta_q)
+}
+
+fn dispatch(mut d: DaemonState, move event: Option<ServerEvent>, w: WorkerQueues) {
+    if d.retarget_writer {
+        d.retarget_writer = false
+        writer_auth(d, w.send_q)
+    }
+    if move event is .Some(ev) {
+        if ev is .Removed { login, .. } {
+            w.auth_q.with_mutex { mut items => items.push(AuthCmd.SignOut { login: login.clone() }) }
+        }
+        route(mut d, move ev)
+    }
+}
+
+fn writer_auth(d: DaemonState, send_q: std.sync.Shared<std.sync.Mutex<Vec<SendCmd>>>) {
+    send_q.with_mutex { mut items => items.push(SendCmd.Auth { token: d.account_token.clone(), login: d.active_login.clone() }) }
+}
+
+fn sync_badge_requests(mut s: DaemonState, auth_q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>) {
+    if s.active_login.len == 0 {
+        if s.badges_global_requested || s.badges_requested.len() > 0u64 {
+            s.badges_global_requested = false
+            s.badges_requested = Set.new<str>()
+        }
+        return
+    }
+    let token = s.account_token.clone()
+    let cid = s.account_client_id.clone()
+    if !s.badges_global_requested {
+        s.badges_global_requested = true
+        auth_q.with_mutex { mut items => items.push(AuthCmd.BadgesGlobal { token: token.clone(), client_id: cid.clone() }) }
+    }
+    let keys = s.channels.keys_view().to_vec()
+    for ch in keys {
+        if s.channels.get_view(ch.clone()) is .Some(cs) && cs.room_id.len > 0u64 && !s.badges_requested.contains(ch.clone()) {
+            s.badges_requested.insert(ch.clone())
+            auth_q.with_mutex { mut items => items.push(AuthCmd.BadgesChannel { channel: ch.clone(), room_id: cs.room_id.clone(), token: token.clone(), client_id: cid.clone() }) }
+        }
+    }
+}
+
+fn sync_twitch_emote_requests(mut s: DaemonState, auth_q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>) {
+    if s.active_login.len == 0 {
+        if s.twitch_emotes_global_requested || s.twitch_emotes_requested.len() > 0u64 {
+            s.twitch_emotes_global_requested = false
+            s.twitch_emotes_requested = Set.new<str>()
+        }
+        return
+    }
+    let token = s.account_token.clone()
+    let cid = s.account_client_id.clone()
+    if !s.twitch_emotes_global_requested {
+        s.twitch_emotes_global_requested = true
+        auth_q.with_mutex { mut items => items.push(AuthCmd.EmotesGlobal { token: token.clone(), client_id: cid.clone() }) }
+    }
+    let keys = s.channels.keys_view().to_vec()
+    for ch in keys {
+        if s.channels.get_view(ch.clone()) is .Some(cs) && cs.room_id.len > 0u64 && !s.twitch_emotes_requested.contains(ch.clone()) {
+            s.twitch_emotes_requested.insert(ch.clone())
+            auth_q.with_mutex { mut items => items.push(AuthCmd.EmotesChannel { channel: ch.clone(), room_id: cs.room_id.clone(), token: token.clone(), client_id: cid.clone() }) }
+        }
+    }
+}
+
+const LIVE_POLL_TICKS: u64 = 1200u64
+
+fn sync_live_requests(mut s: DaemonState, meta_q: std.sync.Shared<std.sync.Mutex<Vec<MetaCmd>>>) {
+    let now = s.frame_count
+    let keys = s.channels.keys_view().to_vec()
+    for ch in keys {
+        if s.channels.get_view(ch.clone()) is .Some(cs) {
+            if cs.live_polled_frame == 0u64 || now - cs.live_polled_frame >= LIVE_POLL_TICKS {
+                let _ = s.channels.modify(ch.clone(), |mut c| { c.live_polled_frame = now })
+                meta_q.with_mutex { mut items => items.push(MetaCmd.Live { channel: ch.clone() }) }
+            }
+        }
+    }
+    // Also resolve display names for signed-in accounts that aren't joined channels.
+    let accounts = public_accounts(s)
+    for acc in accounts {
+        let login = std.text.ascii_lower_str(acc.login.clone())
+        if login.len == 0u64 || s.channels.contains(login.clone()) { continue }
+        let last = s.profile_polled.get_view(login.clone()) ?? 0u64
+        if last == 0u64 || now - last >= LIVE_POLL_TICKS {
+            let _ = s.profile_polled.insert(login.clone(), now)
+            meta_q.with_mutex { mut items => items.push(MetaCmd.Live { channel: login }) }
+        }
+    }
+}
+

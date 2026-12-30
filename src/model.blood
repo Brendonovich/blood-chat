@@ -35,12 +35,128 @@ pub struct LayoutFile {
     active_tab: u64 = 0
 }
 
+pub const WINDOW_DEFAULT_W: f32 = 520.0f32
+pub const WINDOW_DEFAULT_H: f32 = 860.0f32
+pub const WINDOW_MIN_W: f32 = 160.0f32
+pub const WINDOW_MIN_H: f32 = 120.0f32
+pub const WINDOW_MAX_W: f32 = 16384.0f32
+pub const WINDOW_MAX_H: f32 = 16384.0f32
+
+/// Persisted main-window frame. `x`/`y` are the native frame's bottom-left origin in screen
+/// points (AppKit global coordinates on macOS), matching `Window.set_panel_origin`; `w`/`h` are
+/// the logical content size passed to `Window.open`. `has_origin` is false until a real frame
+/// has been observed, so a fresh install opens centered at the default size.
+@derive(std.Json, Copy, Eq, Show)
+pub struct WindowGeometry {
+    x: f32 = 0.0f32
+    y: f32 = 0.0f32
+    w: f32 = WINDOW_DEFAULT_W
+    h: f32 = WINDOW_DEFAULT_H
+    has_origin: bool = false
+}
+
+pub fn WindowGeometry.defaults() -> WindowGeometry { WindowGeometry {} }
+
+pub fn WindowGeometry.sanitized(g: WindowGeometry) -> WindowGeometry {
+    let w = if std.f32.is_finite(g.w) { clamp_window_dim(g.w, WINDOW_MIN_W, WINDOW_MAX_W, WINDOW_DEFAULT_W) } else { WINDOW_DEFAULT_W }
+    let h = if std.f32.is_finite(g.h) { clamp_window_dim(g.h, WINDOW_MIN_H, WINDOW_MAX_H, WINDOW_DEFAULT_H) } else { WINDOW_DEFAULT_H }
+    let has_origin = g.has_origin && std.f32.is_finite(g.x) && std.f32.is_finite(g.y)
+    WindowGeometry {
+        x: if has_origin { g.x } else { 0.0f32 },
+        y: if has_origin { g.y } else { 0.0f32 },
+        w, h, has_origin,
+    }
+}
+
+fn clamp_window_dim(v: f32, min_v: f32, max_v: f32, fallback: f32) -> f32 {
+    if !(v > 0.0f32) { return fallback }
+    if v < min_v { min_v } else if v > max_v { max_v } else { v }
+}
+
 @derive(std.Json, Eq, Show)
-pub struct AccountFile {
+pub struct AccountEntry {
     login: str = ""
     token: str = ""
     client_id: str = ""
     refresh: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AccountFile {
+    accounts: Vec<AccountEntry> = []
+    active_login: str = ""
+    // Legacy single-account fields, read when migrating older account.json files.
+    login: str = ""
+    token: str = ""
+    client_id: str = ""
+    refresh: str = ""
+}
+
+/// Registered public Twitch application for Blood Chat Desktop.
+pub const DEFAULT_CLIENT_ID: str = "qsquam988neasmhqvjghthv4ggptvl"
+pub const OAUTH_REDIRECT_URI: str = "https://bloodchat.brendonovich.dev/callback"
+pub const OAUTH_DEEPLINK: str = "bloodchat://auth/done"
+pub const OAUTH_SCOPES: str = "chat:read chat:edit"
+
+pub fn percent_encode(s: str) -> str {
+    let out: str = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
+pub fn percent_decode_form(raw: str) -> str {
+    let out: str = ""
+    let _ = try { std.enc.push_percent_decode_form(mut out, raw)? } catch { _ => return raw.clone() }
+    out
+}
+
+/// RFC 7636 S256 code challenge: base64url(SHA-256(ASCII(verifier))).
+pub fn pkce_challenge(verifier: str) -> str {
+    let vb = std.bytes.of_str(verifier)
+    let digest: [u8; 32] = std.crypto.sha256(vb.view_of())
+    std.enc.base64_str(digest, .UrlNoPad)
+}
+
+pub fn oauth_authorize_url(client_id: str, state: str, challenge: str) -> str {
+    let url: str = "https://id.twitch.tv/oauth2/authorize?response_type=code&client_id="
+    url.push(percent_encode(client_id.clone()))
+    url.push("&redirect_uri=")
+    url.push(percent_encode(OAUTH_REDIRECT_URI.clone()))
+    url.push("&scope=")
+    url.push(percent_encode(OAUTH_SCOPES.clone()))
+    url.push("&state=")
+    url.push(percent_encode(state.clone()))
+    url.push("&code_challenge=")
+    url.push(percent_encode(challenge.clone()))
+    url.push("&code_challenge_method=S256")
+    url
+}
+
+/// First line's request target, e.g. "/callback?code=abc&state=xyz".
+pub fn request_target(request: str) -> str {
+    let eol = request.find("\r\n") ?? request.find("\n") ?? request.len
+    if eol == 0u64 { return "" }
+    let line = request[0u64..eol].clone()
+    let sp = line.find(" ") ?? line.len
+    if sp >= line.len { return "" }
+    let rest = line[sp + 1u64..line.len].clone()
+    let sp2 = rest.find(" ") ?? rest.len
+    rest[0u64..sp2].clone()
+}
+
+/// Value of one percent-encoded query/form parameter.
+pub fn query_param(query: str, name: str) -> Option<str> {
+    for part in query.split("&") {
+        if part.len == 0u64 { continue }
+        let eq = part.find("=") ?? part.len
+        if part[0u64..eq] == name {
+            if eq < part.len {
+                return .Some(percent_decode_form(part[eq + 1u64..part.len].clone()))
+            }
+            return .Some("".clone())
+        }
+    }
+    .None
 }
 
 pub fn Settings.defaults() -> Settings { Settings {} }
@@ -63,11 +179,12 @@ pub fn AccountFile.empty() -> AccountFile { AccountFile {} }
 // Channel names, colours and time labels
 // ---------------------------------------------------------------------------
 
-/// Lowercase, trim and strip a leading '#'. Returns "" when it is not a valid Twitch login.
+/// Lowercase, trim and strip a leading '#' or '@'. Returns "" when it is not a valid Twitch login.
 pub fn normalize_channel(raw: str) -> str {
     let s = std.text.trim(raw)
     if s.len == 0u64 { return "" }
-    let body: str = if s.byte(0u64) == '#' { s[1..s.len].clone() } else { s.clone() }
+    let b0 = s.byte(0u64)
+    let body: str = if b0 == '#' || b0 == '@' { s[1..s.len].clone() } else { s.clone() }
     if body.len == 0u64 || body.len > 25u64 { return "" }
     let low = std.text.ascii_lower_str(body)
     let bs: [u8] = low
@@ -106,6 +223,67 @@ const NAME_PALETTE: [u32; 10] = [
     0xff8a80u32, 0xffb74du32, 0xffd54fu32, 0xa5d6a7u32, 0x80cbc4u32,
     0x81d4fau32, 0x90caf9u32, 0xb39ddbu32, 0xf48fb1u32, 0xce93d8u32,
 ]
+
+/// Chat-readable version of a username colour for the dark chat background.
+/// Mirrors Chatterino's dark-theme normalization: lift HSL lightness to at least
+/// 0.5, then brighten blue/purple hues so they stay distinct from link/body text.
+pub fn readable_name_color(rgb: u32) -> u32 {
+    let r = ((rgb >> 16u32) & 0xffu32).to_f32() / 255.0f32
+    let g = ((rgb >> 8u32) & 0xffu32).to_f32() / 255.0f32
+    let b = (rgb & 0xffu32).to_f32() / 255.0f32
+    let mx = std.f32.max(std.f32.max(r, g), b)
+    let mn = std.f32.min(std.f32.min(r, g), b)
+    let l0 = (mx + mn) * 0.5f32
+    let d = mx - mn
+    let h = 0.0f32
+    let s = 0.0f32
+    if d > 0.0f32 {
+        s = if l0 > 0.5f32 { d / (2.0f32 - mx - mn) } else { d / (mx + mn) }
+        if mx == r {
+            h = (g - b) / d + if g < b { 6.0f32 } else { 0.0f32 }
+        } else if mx == g {
+            h = (b - r) / d + 2.0f32
+        } else {
+            h = (r - g) / d + 4.0f32
+        }
+        h = h / 6.0f32
+    }
+    let l = if l0 < 0.5f32 { 0.5f32 } else { l0 }
+    let l2 = if l < 0.6f32 && h > 0.54444f32 && h < 0.83333f32 {
+        let t = (h - 0.54444f32) / (0.8333f32 - 0.54444f32)
+        l + std.f32.sin(t * std.f32.PI) * s * 0.4f32
+    } else {
+        l
+    }
+    let ln = name_clamp01(l2)
+    if s <= 0.0f32 {
+        let gray = (ln * 255.0f32).round().to_u32()
+        return (gray << 16u32) | (gray << 8u32) | gray
+    }
+    let q = if ln < 0.5f32 { ln * (1.0f32 + s) } else { ln + s - ln * s }
+    let p = 2.0f32 * ln - q
+    let rr = name_clamp01(name_hue(p, q, h + (1.0f32 / 3.0f32)))
+    let gg = name_clamp01(name_hue(p, q, h))
+    let bb = name_clamp01(name_hue(p, q, h - (1.0f32 / 3.0f32)))
+    let ri = (rr * 255.0f32).round().to_u32()
+    let gi = (gg * 255.0f32).round().to_u32()
+    let bi = (bb * 255.0f32).round().to_u32()
+    (ri << 16u32) | (gi << 8u32) | bi
+}
+
+fn name_clamp01(x: f32) -> f32 {
+    if x < 0.0f32 { 0.0f32 } else if x > 1.0f32 { 1.0f32 } else { x }
+}
+
+fn name_hue(p: f32, q: f32, t_in: f32) -> f32 {
+    let t = t_in
+    if t < 0.0f32 { t = t + 1.0f32 }
+    if t > 1.0f32 { t = t - 1.0f32 }
+    if t < (1.0f32 / 6.0f32) { return p + (q - p) * 6.0f32 * t }
+    if t < 0.5f32 { return q }
+    if t < (2.0f32 / 3.0f32) { return p + (q - p) * ((2.0f32 / 3.0f32) - t) * 6.0f32 }
+    p
+}
 
 /// Stable readable colour for a user without a Twitch colour tag.
 pub fn fallback_color(login: str) -> u32 {
@@ -239,10 +417,45 @@ pub fn irc_tag_u64(line: IrcLine, key: str) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
+// Twitch replies
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, Eq, Show)
+pub struct ReplyInfo {
+    parent_id: str = ""
+    parent_login: str = ""
+    parent_display: str = ""
+    parent_text: str = ""
+}
+
+fn single_line_text(raw: str) -> str {
+    let flat = std.text.replace(std.text.replace(raw.clone(), "\r", " ".clone()), "\n", " ".clone())
+    std.text.trim(flat)
+}
+
+/// Extracts the replied-to message from Twitch REPLY tags. Thread replies without a direct
+/// reply parent fall back to the thread root.
+pub fn parse_reply(line: IrcLine) -> Option<ReplyInfo> {
+    let parent_id = irc_tag(line, "reply-parent-msg-id") ?? ""
+    let parent_login = irc_tag(line, "reply-parent-user-login") ?? ""
+    let parent_display = irc_tag(line, "reply-parent-display-name") ?? ""
+    let parent_text = single_line_text(irc_tag(line, "reply-parent-msg-body") ?? "")
+    if parent_id.len > 0u64 || parent_login.len > 0u64 || parent_display.len > 0u64 || parent_text.len > 0u64 {
+        return .Some(ReplyInfo { parent_id, parent_login, parent_display, parent_text })
+    }
+    let thread_id = irc_tag(line, "reply-thread-parent-msg-id") ?? ""
+    let thread_login = irc_tag(line, "reply-thread-parent-user-login") ?? ""
+    if thread_id.len > 0u64 || thread_login.len > 0u64 {
+        return .Some(ReplyInfo { parent_id: thread_id, parent_login: thread_login.clone(), parent_display: thread_login, parent_text: "" })
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
 // Badges and message text tokens
 // ---------------------------------------------------------------------------
 
-@derive(Eq, Show)
+@derive(std.Json, Eq, Show)
 pub struct Badge {
     name: str
     version: str
@@ -257,6 +470,150 @@ pub fn parse_badges(tag: str) -> Vec<Badge> {
         let name = part[0u64..slash].clone()
         let version = if slash + 1u64 < part.len { part[slash + 1u64..part.len].clone() } else { "" }
         out.push(Badge { name, version })
+    }
+    out
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BadgeDef {
+    key: str
+    url: str
+    title: str
+    description: str
+    click_url: str
+}
+
+@derive(std.Json)
+struct HelixBadgeVersion {
+    id: str = "",
+    image_url_1x: str = "",
+    image_url_2x: str = "",
+    image_url_4x: str = "",
+    title: str = "",
+    description: str = "",
+    click_url: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct HelixBadgeSet {
+    set_id: str = "",
+    versions: Vec<HelixBadgeVersion> = [],
+}
+
+@derive(std.Json)
+struct HelixBadgesResp {
+    data: Vec<HelixBadgeSet> = [],
+}
+
+pub fn badge_key(set_id: str, version: str) -> str {
+    let s = set_id.clone()
+    s.push("/")
+    s.push(version)
+    s
+}
+
+@derive(std.Json)
+struct HelixEmoteImages {
+    url_1x: str = "",
+    url_2x: str = "",
+    url_4x: str = "",
+}
+
+@derive(std.Json)
+struct HelixEmoteData {
+    id: str = "",
+    name: str = "",
+    images: HelixEmoteImages = HelixEmoteImages {},
+}
+
+@derive(std.Json)
+struct HelixEmotesResp {
+    data: Vec<HelixEmoteData> = [],
+}
+
+/// Parse a Helix /chat/emotes or /chat/emotes/global response into emote definitions.
+pub fn parse_helix_emotes(body: str) -> Vec<EmoteDef> {
+    let resp = std.json.decode<HelixEmotesResp>(body) ?? return []
+    let out: Vec<EmoteDef> = []
+    for e in resp.data {
+        if e.id.len == 0u64 || e.name.len == 0u64 { continue }
+        out.push(EmoteDef { code: e.name.clone(), url: twitch_emote_url(e.id.clone()) })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Twitch live status (public GQL)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+struct GqlStream {
+    id: str = "",
+}
+
+@derive(std.Json)
+struct GqlUser {
+    @std.Json(rename: "displayName") display: str = "",
+    stream: Option<GqlStream> = .None,
+}
+
+@derive(std.Json)
+struct GqlData {
+    user: Option<GqlUser> = .None,
+}
+
+@derive(std.Json)
+struct GqlLiveResp {
+    data: Option<GqlData> = .None,
+}
+
+/// Parse a Twitch GQL `user(login){ stream { id } }` response into a live flag.
+pub fn parse_live_status(body: str) -> bool {
+    let resp = std.json.decode<GqlLiveResp>(body) ?? return false
+    if resp.data is .Some(d) {
+        if d.user is .Some(u) {
+            if u.stream is .Some(stream) { return stream.id.len > 0u64 }
+        }
+    }
+    false
+}
+
+/// Parse a Twitch GQL `user(login){ displayName }` response into a display name.
+pub fn parse_display_name(body: str) -> str {
+    let resp = std.json.decode<GqlLiveResp>(body) ?? return ""
+    if resp.data is .Some(d) {
+        if d.user is .Some(u) { return u.display.clone() }
+    }
+    ""
+}
+
+/// Parse a Helix /chat/badges or /chat/badges/global response into flat set/version entries.
+pub fn parse_helix_badges(body: str) -> Vec<BadgeDef> {
+    let resp = std.json.decode<HelixBadgesResp>(body) ?? return []
+    let out: Vec<BadgeDef> = []
+    for set in resp.data {
+        let set_id = set.set_id.clone()
+        if set_id.len == 0u64 { continue }
+        for v in set.versions {
+            if v.id.len == 0u64 { continue }
+            let url = if v.image_url_2x.len > 0u64 {
+                v.image_url_2x.clone()
+            } else if v.image_url_1x.len > 0u64 {
+                v.image_url_1x.clone()
+            } else {
+                v.image_url_4x.clone()
+            }
+            if url.len == 0u64 { continue }
+            let mut_click: str = ""
+            if v.click_url is .Some(u) { mut_click = u.clone() }
+            out.push(BadgeDef {
+                key: badge_key(set_id.clone(), v.id.clone()),
+                url,
+                title: v.title.clone(),
+                description: v.description.clone(),
+                click_url: mut_click,
+            })
+        }
     }
     out
 }
@@ -298,12 +655,18 @@ pub fn badge_tone(name: str) -> u8 {
 pub const TOK_TEXT: u8 = 0u8
 pub const TOK_TWITCH_EMOTE: u8 = 1u8
 pub const TOK_WORD: u8 = 2u8
+/// Hard line break inside a message body; preserved by the chat layout so explicit newlines
+/// survive tokenization and reflow with the rest of the text.
+pub const TOK_NEWLINE: u8 = 3u8
+/// An http(s) or www URL inside a message body; `url` is the normalized href to open.
+pub const TOK_LINK: u8 = 4u8
 
 @derive(Eq, Show)
 pub struct Token {
     kind: u8
     text: str
     id: str
+    url: str
 }
 
 @derive(Copy, Eq, Show)
@@ -384,14 +747,116 @@ pub fn emote_byte_ranges(text: str, tag: str) -> Vec<ByteRange> {
     out
 }
 
+fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+fn is_alnum_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+fn starts_with_ci(text: str, at: u64, limit: u64, needle: str) -> bool {
+    if at + needle.len > limit { return false }
+    let i: u64 = 0u64
+    while i < needle.len {
+        if ascii_lower_byte(text.byte(at + i)) != ascii_lower_byte(needle.byte(i)) { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Length of a URL prefix ("https://", "http://" or "www.") starting at `at`, or 0.
+fn link_prefix_len(text: str, at: u64, limit: u64) -> u64 {
+    if starts_with_ci(text, at, limit, "https://") { return 8u64 }
+    if starts_with_ci(text, at, limit, "http://") { return 7u64 }
+    if starts_with_ci(text, at, limit, "www.") { return 4u64 }
+    0u64
+}
+
+fn count_byte(text: str, from: u64, to: u64, needle: u8) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = from
+    while i < to {
+        if text.byte(i) == needle { n += 1u64 }
+        i += 1u64
+    }
+    n
+}
+
+/// Drop sentence punctuation and unmatched closing brackets from the end of a URL word.
+fn trim_link_end(text: str, start: u64, end: u64) -> u64 {
+    let e = end
+    while e > start {
+        let b = text.byte(e - 1u64)
+        if b == '.' || b == ',' || b == '!' || b == '?' || b == ';' || b == ':' || b == '\'' || b == '"' {
+            e -= 1u64
+        } else if b == ')' {
+            if count_byte(text, start, e, ')') > count_byte(text, start, e, '(') { e -= 1u64 } else { break }
+        } else if b == ']' {
+            if count_byte(text, start, e, ']') > count_byte(text, start, e, '[') { e -= 1u64 } else { break }
+        } else if b == '}' {
+            if count_byte(text, start, e, '}') > count_byte(text, start, e, '{') { e -= 1u64 } else { break }
+        } else if b == '>' {
+            if count_byte(text, start, e, '>') > count_byte(text, start, e, '<') { e -= 1u64 } else { break }
+        } else {
+            break
+        }
+    }
+    e
+}
+
+fn push_word_tokens(text: str, from: u64, to: u64, mut out: Vec<Token>) {
+    let cursor: u64 = from
+    let scan: u64 = from
+    while scan < to {
+        let plen = link_prefix_len(text, scan, to)
+        let boundary = scan == from || !is_alnum_byte(text.byte(scan - 1u64))
+        if plen > 0u64 && boundary && scan + plen < to {
+            let url_end = trim_link_end(text, scan, to)
+            if url_end > scan + plen {
+                if scan > cursor {
+                    out.push(Token { kind: TOK_WORD, text: text[cursor..scan].clone(), id: "", url: "" })
+                }
+                let shown = text[scan..url_end].clone()
+                let href: str = if plen == 4u64 {
+                    let h: str = "https://"
+                    h.push(shown.clone())
+                    h
+                } else {
+                    shown.clone()
+                }
+                out.push(Token { kind: TOK_LINK, text: shown, id: "", url: href })
+                cursor = url_end
+                scan = url_end
+            } else {
+                scan += 1u64
+            }
+        } else {
+            scan += 1u64
+        }
+    }
+    if cursor < to {
+        out.push(Token { kind: TOK_WORD, text: text[cursor..to].clone(), id: "", url: "" })
+    }
+}
+
 fn push_words(text: str, from: u64, to: u64, mut out: Vec<Token>) {
     let i: u64 = from
     while i < to {
-        while i < to && (text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '\n') { i += 1u64 }
-        if i >= to { break }
-        let start = i
-        while i < to && !(text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '\n') { i += 1u64 }
-        out.push(Token { kind: TOK_WORD, text: text[start..i].clone(), id: "" })
+        let b = text.byte(i)
+        if b == '\n' || b == '\r' {
+            // Keep hard line breaks as their own token; a CRLF pair is one break.
+            if b == '\r' && i + 1u64 < to && text.byte(i + 1u64) == '\n' { i += 1u64 }
+            out.push(Token { kind: TOK_NEWLINE, text: "\n", id: "", url: "" })
+            i += 1u64
+        } else {
+            while i < to && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1u64 }
+            if i < to && text.byte(i) != '\n' && text.byte(i) != '\r' {
+                let start = i
+                while i < to && !(text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '\n' || text.byte(i) == '\r') { i += 1u64 }
+                if i > start { push_word_tokens(text, start, i, mut out) }
+            }
+        }
     }
 }
 
@@ -403,7 +868,7 @@ pub fn tokenize_message(text: str, emote_tag: str) -> Vec<Token> {
     for r in ranges {
         if r.start < at { continue }
         if r.start > at { push_words(text, at, r.start, mut out) }
-        out.push(Token { kind: TOK_TWITCH_EMOTE, text: text[r.start..r.end].clone(), id: r.id.clone() })
+        out.push(Token { kind: TOK_TWITCH_EMOTE, text: text[r.start..r.end].clone(), id: r.id.clone(), url: "" })
         at = r.end
     }
     if at < text.len { push_words(text, at, text.len, mut out) }
@@ -421,7 +886,7 @@ pub fn twitch_emote_url(id: str) -> str {
 // Third-party emote providers
 // ---------------------------------------------------------------------------
 
-@derive(Eq, Show)
+@derive(std.Json, Eq, Show)
 pub struct EmoteDef {
     code: str
     url: str

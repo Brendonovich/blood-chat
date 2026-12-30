@@ -1,0 +1,149 @@
+namespace blood_chat
+
+fn merge_emotes(mut s: ChatMetadata, channel: str, provider: u8, scope: u8, move emotes: Vec<EmoteDef>) {
+    s.revision += 1u64
+    if scope == SCOPE_GLOBAL {
+        if provider == PROV_BTTV { insert_emotes(mut s.emotes_global_bttv, move emotes) }
+        else if provider == PROV_FFZ { insert_emotes(mut s.emotes_global_ffz, move emotes) }
+        else if provider == PROV_STV { insert_emotes(mut s.emotes_global_stv, move emotes) }
+        else if provider == PROV_TWITCH { insert_emotes(mut s.emotes_global_twitch, move emotes) }
+    } else {
+        let mut_ce = s.emotes_channel.remove(channel.clone()) ?? ChannelEmotes {}
+        if provider == PROV_BTTV { insert_emotes(mut mut_ce.bttv, move emotes) }
+        else if provider == PROV_FFZ { insert_emotes(mut mut_ce.ffz, move emotes) }
+        else if provider == PROV_STV { insert_emotes(mut mut_ce.stv, move emotes) }
+        else if provider == PROV_TWITCH { insert_emotes(mut mut_ce.twitch, move emotes) }
+        s.emotes_channel.insert(channel.clone(), move mut_ce)
+    }
+}
+
+fn merge_badges(mut s: ChatMetadata, channel: str, move badges: Vec<BadgeDef>) {
+    s.revision += 1u64
+    if channel.len == 0u64 {
+        insert_badges(mut s.badges_global, move badges)
+    } else {
+        let mut_cb = s.badges_channel.remove(channel.clone()) ?? ChannelBadges {}
+        insert_badges(mut mut_cb.sets, move badges)
+        s.badges_channel.insert(channel.clone(), move mut_cb)
+    }
+}
+
+fn account_snapshot(s: DaemonState, badges: bool, emotes: bool, validated: bool) -> ServerEvent {
+    .AccountsChanged { accounts: public_accounts(s), active: s.active_login.clone(), client_id: s.account_client_id.clone(), reset_badges: badges, reset_emotes: emotes, validated }
+}
+
+fn validate_account(mut s: DaemonState, move entry: AccountEntry, refreshed: bool) -> ServerEvent {
+    let login = entry.login.clone()
+    let fresh = !(account_index(s, login) is .Some(_))
+    let old_login = s.active_login.clone()
+    let old_token = s.account_token.clone()
+    let old_cid = s.account_client_id.clone()
+    if refreshed && fresh && entry.client_id.len == 0 { entry.client_id = old_cid.clone() }
+    put_account(mut s, move entry)
+    if !refreshed && (s.auth_waiting || fresh || old_login.len == 0) {
+        s.active_login = login.clone()
+    }
+    if !refreshed { s.auth_waiting = false }
+    sync_active_account(mut s)
+    let active = std.text.ascii_lower_str(s.active_login.clone()) == std.text.ascii_lower_str(login)
+    let changed = active && (old_token != s.account_token || (!refreshed && (old_login != s.active_login || old_cid != s.account_client_id)))
+    if changed { reset_metadata(mut s, !refreshed) }
+    if active && (!refreshed || changed) { s.retarget_writer = true }
+    s.pending_account_save = true
+    account_snapshot(s, changed, changed && !refreshed, !refreshed && s.login_started)
+}
+
+fn removed_snapshot(s: DaemonState, login: str, message: str) -> Option<ServerEvent> {
+    .Some(.Removed { login: login.clone(), message: message.clone(), accounts: public_accounts(s), active: s.active_login.clone(), client_id: s.account_client_id.clone() })
+}
+
+fn reduce_worker(mut s: DaemonState, move ev: UiEvent) -> Option<ServerEvent> {
+    match ev {
+        .LoginStarted | .AuthCancelled => .None,
+        .Status { text, online } => {
+            s.status_text = text.clone()
+            s.online = online
+            .Some(.Status { text, online })
+        },
+        .Joined { .. } => .None,
+        .RoomId { channel, room_id } => {
+            let _ = s.channels.modify(channel, |mut c| { c.room_id = room_id.clone() })
+            .None
+        },
+        .PrivMsg { channel, id, author, display, color, badges, text, emotes, time, is_action, first_msg, bits, reply } => {
+            let kind = if is_action { MSG_ACTION } else { MSG_CHAT }
+            ingest(mut s, ChatMessage { seq: 0, id, channel, author, display, color, badges, text, emotes, time, kind, first_msg, bits, reply })
+        },
+        .ClearChat { channel, target, seconds, permanent, time } => {
+            let mut_text: str = author_display_name(s, channel.clone(), target.clone())
+            if permanent {
+                mut_text.push(" was banned")
+            } else {
+                mut_text.push(" was timed out for ")
+                mut_text.push_u64(seconds)
+                mut_text.push("s")
+            }
+            let msg = ChatMessage {
+                seq: 0u64, id: "", channel: channel.clone(), author: "", display: "", color: 0u32,
+                badges: [], text: mut_text, emotes: "", time, kind: MSG_ACCENT,
+            }
+            ingest(mut s, move msg)
+        },
+        .SystemLine { channel, text, time, accent } => {
+            if !s.channels.contains(channel.clone()) { return .None }
+            let msg = ChatMessage {
+                seq: 0u64, id: "", channel: channel.clone(), author: "", display: "", color: 0u32,
+                badges: [], text, emotes: "", time, kind: if accent { MSG_ACCENT } else { MSG_SYSTEM },
+            }
+            ingest(mut s, move msg)
+        },
+        .EmoteSet { channel, provider, scope, emotes } => {
+            for e in emotes { s.asset_keys.insert(e.url.clone()) }
+            merge_emotes(mut s.meta, channel, provider, scope, emotes.clone())
+            .Some(.EmoteSet { channel, provider, scope, emotes })
+        },
+        .BadgeSet { channel, badges } => {
+            if s.active_login.len == 0 { return .None }
+            for b in badges { s.asset_keys.insert(b.url.clone()) }
+            merge_badges(mut s.meta, channel, badges.clone())
+            .Some(.BadgeSet { channel, badges })
+        },
+        .Live { channel, live, display } => {
+            let _ = s.channels.modify(channel.clone(), |mut c| { c.live = live })
+            if display.len > 0 { s.display_names.insert(std.text.ascii_lower_str(channel.clone()), display.clone()) }
+            .Some(.Live { channel, live, display })
+        },
+        .Downloaded { key, bytes } => {
+            s.downloads.push(Download { key, bytes })
+            .None
+        },
+        .Image { key, w, h, frames } => {
+            let _ = s.requested_images.remove(key.clone())
+            .Some(.Image { key, w, h, frames })
+        },
+        .ImageFailed { key } => {
+            let _ = s.requested_images.remove(key.clone())
+            let _ = s.failed_images.insert(key.clone())
+            .Some(.ImageFailed { key })
+        },
+        .AuthOk { login, token, client_id, refresh } => .Some(validate_account(mut s, AccountEntry { login, token, client_id, refresh }, false)),
+        .AuthRefreshed { login, token, client_id, refresh } => .Some(validate_account(mut s, AccountEntry { login, token, client_id, refresh }, true)),
+        .AuthBrowser { url } => {
+            s.auth_waiting = true
+            .Some(.AuthBrowser { url })
+        },
+        .AuthFail { message } => {
+            s.auth_waiting = false
+            .Some(.AuthFail { message })
+        },
+        .AuthExpired { login, message } => {
+            s.auth_waiting = false
+            if !sign_out(mut s, login) { return .Some(.AuthFail { message }) }
+            removed_snapshot(s, login, message)
+        },
+        .DeviceCode { user_code, verification_uri } => {
+            s.auth_waiting = true
+            .Some(.DeviceCode { user_code, verification_uri })
+        },
+    }
+}

@@ -1,12 +1,12 @@
 namespace blood_chat
 
 test "auth worker validates a pasted token with the http stub" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_get("/oauth2/validate", 200u16, r#"{"client_id":"cid","login":"ada","scopes":["chat:read","chat:edit"],"user_id":"42","expires_in":3600}"#)
         let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
         let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
         let quit = std.sync.Shared.new_atomic<bool>(false)
-        auth_q.with_mutex { mut q => q.push(AuthCmd.Token { token: "tok".clone(), client_id: "cid".clone() }) }
+        auth_q.with_mutex { mut q => q.push(AuthCmd.Token { token: "tok".clone(), client_id: "cid".clone(), refresh: "".clone(), login: "".clone() }) }
         let rc = scope {
             let t = fork {
                 let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
@@ -32,13 +32,204 @@ test "auth worker validates a pasted token with the http stub" {
     }
 }
 
+test "auth worker fetches helix badges" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/helix/chat/badges/global", 200u16, r#"{"data":[{"set_id":"moderator","versions":[{"id":"1","image_url_1x":"https://cdn/m1","image_url_2x":"https://cdn/m2","image_url_4x":"https://cdn/m3","title":"Moderator"}]}]}"#)
+        http.ClientStubCtrl.add_route(http.StubRoute.text(.Get, .Prefix { prefix: "/helix/chat/badges".clone() }, 200u16, r#"{"data":[{"set_id":"subscriber","versions":[{"id":"12","image_url_1x":"https://cdn/s1","image_url_2x":"https://cdn/s2","image_url_4x":"https://cdn/s3","title":"Subscriber"}]}]}"#))
+        let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+        let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        auth_q.with_mutex { mut q =>
+            q.push(AuthCmd.BadgesGlobal { token: "tok".clone(), client_id: "cid".clone() })
+            q.push(AuthCmd.BadgesChannel { channel: "forsen".clone(), room_id: "123".clone(), token: "tok".clone(), client_id: "cid".clone() })
+        }
+        let rc = scope {
+            let t = fork {
+                let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
+                auth_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let events: Vec<UiEvent> = []
+            let spins: u64 = 0u64
+            while events.len() < 2u64 && spins < 300u64 {
+                let got = evt_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiEvent>()) }
+                for e in move got { events.push(move e) }
+                spins += 1u64
+                if events.len() < 2u64 { std.time.sleep(std.time.millis(10i64)) }
+            }
+            assert events.len() == 2u64
+            assert events[0u64] is UiEvent.BadgeSet { channel: "", .. }
+            if events[0u64] is UiEvent.BadgeSet { badges, .. } {
+                assert badges.len() == 1u64 && badges[0u64].key == "moderator/1" && badges[0u64].url == "https://cdn/m2"
+            }
+            assert events[1u64] is UiEvent.BadgeSet { channel: "forsen", .. }
+            if events[1u64] is UiEvent.BadgeSet { badges, .. } {
+                assert badges.len() == 1u64 && badges[0u64].key == "subscriber/12" && badges[0u64].url == "https://cdn/s2"
+            }
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move t)
+            0u8
+        }
+        let _ = rc
+        auth_q.release_mutex(); evt_q.release_mutex(); quit.release_atomic()
+    }
+}
+
+test "auth worker refreshes an expired session" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/oauth2/validate", 401u16, r#"{"status":401,"message":"invalid access token"}"#)
+        http.ClientStubCtrl.on_post("/oauth2/token", 200u16, r#"{"access_token":"tok-new","refresh_token":"ref-new","expires_in":14400,"token_type":"bearer"}"#)
+        let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+        let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        auth_q.with_mutex { mut q => q.push(AuthCmd.Token { token: "old".clone(), client_id: "cid".clone(), refresh: "ref-old".clone(), login: "ada".clone() }) }
+        let rc = scope {
+            let t = fork {
+                let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
+                auth_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let events: Vec<UiEvent> = []
+            let spins: u64 = 0u64
+            while events.len() == 0u64 && spins < 300u64 {
+                let got = evt_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiEvent>()) }
+                for e in move got { events.push(move e) }
+                spins += 1u64
+                if events.len() == 0u64 { std.time.sleep(std.time.millis(10i64)) }
+            }
+            assert events.len() == 1u64
+            assert events[0u64] is UiEvent.AuthRefreshed { login: "ada", token: "tok-new", refresh: "ref-new", .. }
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move t)
+            0u8
+        }
+        let _ = rc
+        auth_q.release_mutex(); evt_q.release_mutex(); quit.release_atomic()
+    }
+}
+
+test "auth worker refreshes when helix returns unauthorized" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/oauth2/validate", 200u16, r#"{"client_id":"cid","login":"ada","scopes":["chat:read","chat:edit"],"user_id":"42","expires_in":3600}"#)
+        http.ClientStubCtrl.on_get("/helix/chat/badges/global", 401u16, r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#)
+        http.ClientStubCtrl.on_post("/oauth2/token", 200u16, r#"{"access_token":"tok-new","refresh_token":"ref-new","expires_in":14400,"token_type":"bearer"}"#)
+        let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+        let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        auth_q.with_mutex { mut q =>
+            q.push(AuthCmd.Token { token: "old".clone(), client_id: "cid".clone(), refresh: "ref-old".clone(), login: "ada".clone() })
+            q.push(AuthCmd.BadgesGlobal { token: "old".clone(), client_id: "cid".clone() })
+        }
+        let rc = scope {
+            let t = fork {
+                let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
+                auth_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let events: Vec<UiEvent> = []
+            let spins: u64 = 0u64
+            while events.len() < 2u64 && spins < 400u64 {
+                let got = evt_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiEvent>()) }
+                for e in move got { events.push(move e) }
+                spins += 1u64
+                if events.len() < 2u64 { std.time.sleep(std.time.millis(10i64)) }
+            }
+            assert events.len() == 2u64
+            assert events[0u64] is UiEvent.AuthOk { login: "ada", .. }
+            assert events[1u64] is UiEvent.AuthRefreshed { login: "ada", token: "tok-new", refresh: "ref-new", .. }
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move t)
+            0u8
+        }
+        let _ = rc
+        auth_q.release_mutex(); evt_q.release_mutex(); quit.release_atomic()
+    }
+}
+
+test "auth worker completes pkce loopback sign-in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/oauth2/token", 200u16, r#"{"access_token":"tok-pkce","refresh_token":"ref-pkce","expires_in":14400,"token_type":"bearer"}"#)
+        http.ClientStubCtrl.on_get("/oauth2/validate", 200u16, r#"{"client_id":"cid","login":"ada","scopes":["chat:read","chat:edit"],"user_id":"42","expires_in":14400}"#)
+        let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+        let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        auth_q.with_mutex { mut q => q.push(AuthCmd.PkceStart { client_id: "cid".clone() }) }
+        let rc = scope {
+            let t = fork {
+                let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
+                auth_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let events: Vec<UiEvent> = []
+            let spins: u64 = 0u64
+            while events.len() < 1u64 && spins < 300u64 {
+                let got = evt_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiEvent>()) }
+                for e in move got { events.push(move e) }
+                spins += 1u64
+                if events.len() < 1u64 { std.time.sleep(std.time.millis(10i64)) }
+            }
+            assert events.len() == 1u64
+            assert events[0u64] is UiEvent.AuthBrowser { .. }
+            if events[0u64] is UiEvent.AuthBrowser { url } {
+                assert url.starts_with("https://id.twitch.tv/oauth2/authorize?response_type=code&client_id=cid")
+                assert url.contains("redirect_uri=https%3A%2F%2Fbloodchat.brendonovich.dev%2Fcallback")
+                assert url.contains("code_challenge_method=S256")
+                let qm = url.find("?") ?? 0u64
+                let query = url[qm + 1u64..url.len].clone()
+                let state = query_param(query, "state") ?? "missing"
+                assert state.len > 0u64
+                let dot = state.find(".") ?? 0u64
+                let port = std.num.parse_u64(state[0u64..dot]) ?? 0u64
+                assert port >= 1024u64 && port <= 65535u64
+                let req: str = "GET /callback?code=code123&state="
+                req.push(state.clone())
+                req.push(" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                let reqb: Vec<u8> = std.bytes.of_str(req)
+                let fd_opt: Option<std.os.Fd> = try {
+                    .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None)?)
+                } catch {
+                    _ => .None
+                }
+                match fd_opt {
+                    .None => (),
+                    .Some(fd) => {
+                        let _ = try { std.sys.Net.send(fd, reqb.view_of())? } catch { _ => () }
+                        std.sys.Net.close_quiet(fd)
+                    },
+                }
+            }
+            let spins2: u64 = 0u64
+            while events.len() < 2u64 && spins2 < 500u64 {
+                let got = evt_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiEvent>()) }
+                for e in move got { events.push(move e) }
+                spins2 += 1u64
+                if events.len() < 2u64 { std.time.sleep(std.time.millis(10i64)) }
+            }
+            assert events.len() == 2u64
+            assert events[1u64] is UiEvent.AuthOk { login: "ada", token: "tok-pkce", refresh: "ref-pkce", .. }
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move t)
+            0u8
+        }
+        let _ = rc
+        auth_q.release_mutex(); evt_q.release_mutex(); quit.release_atomic()
+    }
+}
+
+test "oauth result page deeplinks back to the app" {
+    let ok = oauth_result_page(true, "Signed in.")
+    assert ok.contains("bloodchat://auth/done") && ok.contains("window.location.href")
+    let err = oauth_result_page(false, "Cancelled.")
+    assert !err.contains("bloodchat://auth/done")
+}
+
 test "auth worker reports a rejected token" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_get("/oauth2/validate", 401u16, r#"{"status":401,"message":"invalid access token"}"#)
         let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
         let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
         let quit = std.sync.Shared.new_atomic<bool>(false)
-        auth_q.with_mutex { mut q => q.push(AuthCmd.Token { token: "bad".clone(), client_id: "".clone() }) }
+        auth_q.with_mutex { mut q => q.push(AuthCmd.Token { token: "bad".clone(), client_id: "".clone(), refresh: "".clone(), login: "".clone() }) }
         let rc = scope {
             let t = fork {
                 let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
@@ -63,7 +254,7 @@ test "auth worker reports a rejected token" {
     }
 }
 test "auth worker runs the device sign-in flow with the http stub" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post("/oauth2/device", 200u16, r#"{"device_code":"dev123","expires_in":60,"interval":1,"user_code":"ABCD-EFGH","verification_uri":"https://www.twitch.tv/activate"}"#)
         http.ClientStubCtrl.on_post("/oauth2/token", 200u16, r#"{"access_token":"tok-new","refresh_token":"ref-new","expires_in":3600,"token_type":"bearer"}"#)
         http.ClientStubCtrl.on_get("/oauth2/validate", 200u16, r#"{"client_id":"cid","login":"ada","scopes":["chat:read","chat:edit"],"user_id":"42","expires_in":3600}"#)
@@ -88,6 +279,81 @@ test "auth worker runs the device sign-in flow with the http stub" {
             assert events.len() == 2u64
             assert events[0u64] is UiEvent.DeviceCode { user_code: "ABCD-EFGH", .. }
             assert events[1u64] is UiEvent.AuthOk { login: "ada", .. }
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move t)
+            0u8
+        }
+        let _ = rc
+        auth_q.release_mutex(); evt_q.release_mutex(); quit.release_atomic()
+    }
+}
+
+test "meta worker checks twitch live status" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/gql", 200u16, r#"{"data":{"user":{"displayName":"Forsen","stream":{"id":"12345"}}}}"#)
+        let meta_q = std.sync.Shared.new_mutex(Vec.new<MetaCmd>())
+        let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        meta_q.with_mutex { mut q => q.push(MetaCmd.Live { channel: "forsen".clone() }) }
+        let rc = scope {
+            let t = fork {
+                let a = meta_q.share(); let b = evt_q.share(); let q = quit.share()
+                meta_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let events: Vec<UiEvent> = []
+            let spins: u64 = 0u64
+            while events.len() == 0u64 && spins < 200u64 {
+                let got = evt_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiEvent>()) }
+                for e in move got { events.push(move e) }
+                spins += 1u64
+                if events.len() == 0u64 { std.time.sleep(std.time.millis(10i64)) }
+            }
+            assert events.len() == 1u64
+            assert events[0u64] is UiEvent.Live { channel: "forsen", live: true, display: "Forsen" }
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move t)
+            0u8
+        }
+        let _ = rc
+        meta_q.release_mutex(); evt_q.release_mutex(); quit.release_atomic()
+    }
+}
+
+test "auth worker fetches helix twitch emotes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/helix/chat/emotes/global", 200u16, r#"{"data":[{"id":"25","name":"Kappa","images":{"url_1x":"https://cdn/1","url_2x":"https://cdn/2","url_4x":"https://cdn/4"}}]}"#)
+        http.ClientStubCtrl.add_route(http.StubRoute.text(.Get, .Prefix { prefix: "/helix/chat/emotes".clone() }, 200u16, r#"{"data":[{"id":"1","name":"forsenE","images":{"url_1x":"https://cdn/1","url_2x":"https://cdn/2","url_4x":"https://cdn/4"}}]}"#))
+        let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
+        let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        auth_q.with_mutex { mut q =>
+            q.push(AuthCmd.EmotesGlobal { token: "tok".clone(), client_id: "cid".clone() })
+            q.push(AuthCmd.EmotesChannel { channel: "forsen".clone(), room_id: "123".clone(), token: "tok".clone(), client_id: "cid".clone() })
+        }
+        let rc = scope {
+            let t = fork {
+                let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
+                auth_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let events: Vec<UiEvent> = []
+            let spins: u64 = 0u64
+            while events.len() < 2u64 && spins < 300u64 {
+                let got = evt_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiEvent>()) }
+                for e in move got { events.push(move e) }
+                spins += 1u64
+                if events.len() < 2u64 { std.time.sleep(std.time.millis(10i64)) }
+            }
+            assert events.len() == 2u64
+            assert events[0u64] is UiEvent.EmoteSet { channel: "", provider: PROV_TWITCH, scope: SCOPE_GLOBAL, .. }
+            if events[0u64] is UiEvent.EmoteSet { emotes, .. } {
+                assert emotes.len() == 1u64 && emotes[0u64].code == "Kappa" && emotes[0u64].url.contains("emoticons/v2/25/")
+            }
+            assert events[1u64] is UiEvent.EmoteSet { channel: "forsen", provider: PROV_TWITCH, scope: SCOPE_CHANNEL, .. }
+            if events[1u64] is UiEvent.EmoteSet { emotes, .. } {
+                assert emotes.len() == 1u64 && emotes[0u64].code == "forsenE"
+            }
             quit.with { q => q.store(true, .Relaxed) }
             let _ = std.tasks.Task.join(move t)
             0u8

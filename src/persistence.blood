@@ -1,0 +1,80 @@
+namespace blood_chat
+
+@derive(std.Json)
+struct DaemonFile {
+    joined: Vec<str>
+    highlights: Vec<str>
+    ignores: Vec<str>
+}
+
+fn daemon_file() -> str needs { std.sys.Env } { cat2(config_dir(), "/daemon.json") }
+
+fn migrate_membership(layout: LayoutFile, settings: Settings) -> DaemonFile {
+    let joined: Vec<str> = []
+    for raw in layout.channels {
+        let ch = normalize_channel(raw)
+        if ch.len > 0 && !joined_contains(joined, ch) { joined.push(ch) }
+    }
+    for tab in layout.tabs {
+        let count: u64 = 0
+        for pane in tab.panes {
+            if count >= 2 { break }
+            let ch = normalize_channel(pane.channel)
+            if ch.len == 0 { continue }
+            count += 1
+            if !joined_contains(joined, ch) { joined.push(ch) }
+        }
+    }
+    if joined.len() == 0 { joined.push("xqc") }
+    DaemonFile { joined, highlights: parse_list(settings.highlights), ignores: parse_list(settings.ignores) }
+}
+
+fn write_private_bytes(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let temp = try { std.sys.AtomicFile.create(path, 0o600u32)? } catch { _ => return false }
+    let ok = try { temp.write_all(bytes)?; true } catch { _ => false }
+    if !ok { temp.abort(); return false }
+    try { temp.commit()?; true } catch { _ => false }
+}
+
+fn write_private(path: str, text: str) -> bool needs { std.sys.Fs } {
+    write_private_bytes(path, text)
+}
+
+fn restore_daemon() -> Option<DaemonState> needs { std.sys.Fs, std.sys.Env } {
+    let path = daemon_file()
+    // Only absence triggers migration. Never fall back to stale panes on
+    // corruption, permission errors, or an intentionally empty membership.
+    let present = try { std.sys.Fs.exists(path)? } catch { _ => return .None }
+    let cfg = if present {
+        let body = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
+        try { std.json.decode<DaemonFile>(body)? } catch { _ => return .None }
+    } else {
+        let first = migrate_membership(load_layout(), load_settings())
+        if !write_private(path, std.json.encode(first)) { return .None }
+        first
+    }
+    let has_account = std.sys.Fs.exists(account_file()) ?? true
+    let acc = if has_account {
+        let body = try { std.sys.Fs.read_text(account_file())? } catch { _ => return .None }
+        try { std.json.decode<AccountFile>(body)? } catch { _ => return .None }
+    } else { AccountFile {} }
+    let d = init_core(acc)
+    // Also migrate legacy single-account data and enforce private mode.
+    d.pending_account_save = has_account
+    d.highlights = parse_list(cfg.highlights)
+    d.ignores = parse_list(cfg.ignores)
+    for ch in cfg.joined { let _ = subscription(mut d, .Join { channel: ch.clone() }) }
+    .Some(move d)
+}
+
+fn persist_daemon(mut d: DaemonState) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if d.pending_account_save {
+        let account = AccountFile { accounts: d.accounts.clone(), active_login: d.active_login.clone() }
+        if write_private(account_file(), std.json.encode(account)) { d.pending_account_save = false }
+    }
+    if d.pending_domain_save {
+        let cfg = DaemonFile { joined: d.joined.clone(), highlights: d.highlights.clone(), ignores: d.ignores.clone() }
+        if write_private(daemon_file(), std.json.encode(cfg)) { d.pending_domain_save = false }
+    }
+    !d.pending_account_save && !d.pending_domain_save
+}

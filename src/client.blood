@@ -1,0 +1,202 @@
+namespace blood_chat
+
+// Cross-thread buffers. UI code transfers ownership in short critical
+// sections. JSON, sockets, process launch, disk reads and decoding stay here.
+struct Mailbox {
+    launch: bool = false
+    reset: bool = false
+    connected: bool = false
+    rejected: bool = false
+    overflow: bool = false
+    incoming: Vec<ServerEvent> = []
+    incoming_bytes: u64 = 0
+    outgoing: Vec<ClientCommand> = []
+    outgoing_bytes: u64 = 0
+}
+
+fn connect_local(path: str) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Unix, LocalHost, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let body = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
+        let addr = try { std.sys.SocketAddr.parse(std.text.trim(body))? } catch { _ => return .None }
+        let fd = try { std.sys.Net.connect(addr, .None)? } catch { _ => return .None }
+        if !configure_peer(fd) { std.sys.Net.close_quiet(move fd); return .None }
+        return .Some(move fd)
+    }
+    let fd = try { std.sys.Unix.connect(path)? } catch { _ => return .None }
+    if !configure_peer(fd) { std.sys.Net.close_quiet(move fd); return .None }
+    .Some(move fd)
+}
+
+fn spawn_daemon() -> u32 needs { std.sys.Process } {
+    let exe = try { std.sys.Process.self_path()? } catch { _ => return 0 }
+    let cmd = std.sys.command(exe)
+    std.sys.arg(mut cmd, "--daemon")
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true,
+        })?
+    } catch { _ => return 0 }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(id) => id,
+        std.Result.Err { error: std.sys.IoDetachError { child, error } } => { child.abort(); 0 },
+    }
+}
+
+fn start_wire_version(now: u64, version: u32) -> Wire {
+    let io = Wire { last_read: now }
+    let _ = enqueue_line(mut io, std.json.encode(ClientCommand.Hello { version }), now)
+    io
+}
+
+fn start_wire(now: u64) -> Wire {
+    start_wire_version(now, PROTOCOL_VERSION)
+}
+
+// Stops a daemon speaking a specific protocol version. Older long-lived daemons
+// may still own the socket after an upgrade; they still understand Stop.
+fn stop_daemon_version(path: str, version: u32) -> bool needs { std.sys.Net, std.sys.Unix, std.sys.Clock, LocalHost, std.sys.Fs } {
+    let .Some(fd) = connect_local(path) else { return false }
+    defer std.sys.Net.close_quiet(move fd)
+    let now = now_ns()
+    let io = start_wire_version(now, version)
+    while now_ns() - now < 5000000000 {
+        let t = now_ns()
+        if !flush_wire(mut io, fd, t) || !read_wire(mut io, fd, t) { return false }
+        if next_record(mut io, t) is .Some(line) {
+            let ev = try { std.json.decode<ServerEvent>(line)? } catch { _ => return false }
+            if !(ev is .Welcome { version: got } && got == version) { return false }
+            let _ = enqueue_line(mut io, std.json.encode(ClientCommand.Stop), t)
+            while io.tx.len() > 0 && now_ns() - now < 5000000000 {
+                if !flush_wire(mut io, fd, now_ns()) { return false }
+                sleep_ms(5)
+            }
+            return io.tx.len() == 0
+        }
+        sleep_ms(10)
+    }
+    false
+}
+
+fn stop_daemon() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Clock, LocalHost, std.sys.Fs } {
+    if LocalHost.directory(runtime_dir()) != 1 { return 1 }
+    let path = socket_path()
+    let attempt: u32 = 0u32
+    while attempt < PROTOCOL_VERSION {
+        let version = PROTOCOL_VERSION - attempt
+        attempt += 1u32
+        if stop_daemon_version(path.clone(), version) { return 0 }
+    }
+    2
+}
+
+fn receive_event(mut io: Wire, line: str, dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>) -> bool needs { std.sys.Fs } {
+    let ev = try { std.json.decode<ServerEvent>(line)? } catch { _ => return false }
+    if !io.ready {
+        if ev is .Error {
+            box.with_mutex { mut m => m.rejected = true }
+            return false
+        }
+        if !(ev is .Welcome { version } && version == PROTOCOL_VERSION) { return false }
+        io.ready = true
+    } else if ev is .Welcome { .. } { return false }
+    if ev is .Pong { return true }
+    if ev is .Image { .. } { return false }
+    let weight = line.len + 64
+    let delivered = if ev is .Asset { key, serial, size } {
+        let image = read_asset(dir, key, serial, size)
+        if image is .Image { frames, .. } {
+            for frame in frames { weight += frame.pixels.len() }
+        }
+        move image
+    } else { move ev }
+    let ready = delivered is .SnapshotEnd { channel: "" }
+    box.with_mutex { mut m =>
+        if m.incoming_bytes + weight > MAX_PENDING || m.incoming.len() >= 4096 { false }
+        else {
+            m.incoming_bytes += weight
+            m.incoming.push(move delivered)
+            if ready { m.connected = true }
+            true
+        }
+    }
+}
+
+fn client_session(fd: std.os.Fd, dir: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>) -> bool
+    needs { std.sys.Clock, std.sys.Net, std.sys.Fs } {
+    let io = start_wire(now_ns())
+    let next_ping = now_ns() + 5000000000
+    while !is_quit(quit) {
+        let now = now_ns()
+        if (box.with_mutex { m => m.overflow }) { break }
+        let cmds = box.with_mutex { mut m =>
+            m.outgoing_bytes = 0
+            std.mem.replace(mut m.outgoing, Vec.new<ClientCommand>())
+        }
+        for cmd in move cmds {
+            if !enqueue_line(mut io, std.json.encode(cmd), now) { return false }
+        }
+        if io.ready && now >= next_ping {
+            if !enqueue_line(mut io, std.json.encode(ClientCommand.Ping), now) { break }
+            next_ping = now + 5000000000
+        }
+        if !flush_wire(mut io, fd, now) || !read_wire(mut io, fd, now) { break }
+        let exhausted = false
+        for _i in 0..128u64 {
+            let line = next_record(mut io, now) ?? { exhausted = true; break }
+            if !receive_event(mut io, line, dir, box) { return false }
+        }
+        if !exhausted || io.rx.len() > 0u64 { sleep_ms(1) } else { sleep_ms(10) }
+    }
+    io.ready
+}
+
+fn ipc_worker(dir: str, path: str, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, quit: std.sync.Shared<std.sync.Atomic<bool>>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Clock, LocalHost } {
+    let next_spawn: u64 = 0
+    let backoff: u64 = 100
+    while !is_quit(quit) {
+        if LocalHost.directory(dir) == 1 {
+            let conn = connect_local(path)
+            if move conn is .Some(fd) {
+                let connected = client_session(fd, dir, box, quit)
+                std.sys.Net.close_quiet(move fd)
+                let rejected = box.with_mutex { mut m =>
+                    let bad = m.rejected
+                    m = Mailbox { reset: true }
+                    bad
+                }
+                if rejected {
+                    // An older build's daemon owns the socket lock. Ask each prior protocol
+                    // to stop, wait for its listener to close, then launch the current daemon.
+                    let stopped = false
+                    let attempt: u32 = 0u32
+                    while attempt + 1u32 < PROTOCOL_VERSION {
+                        let version = PROTOCOL_VERSION - 1u32 - attempt
+                        attempt += 1u32
+                        if stop_daemon_version(path.clone(), version) { stopped = true; break }
+                    }
+                    if stopped {
+                        let deadline = now_ns() + 5000000000
+                        while now_ns() < deadline {
+                            if connect_local(path) is .Some(probe) {
+                                std.sys.Net.close_quiet(move probe)
+                                sleep_ms(25)
+                            } else { break }
+                        }
+                        box.with_mutex { mut m => m.launch = true }
+                        next_spawn = now_ns() + 5000000000
+                    }
+                } else if connected { backoff = 100 }
+            } else if now_ns() >= next_spawn {
+                box.with_mutex { mut m => m.launch = true }
+                next_spawn = now_ns() + 5000000000
+            }
+        }
+        for _i in 0..(backoff / 25) {
+            if is_quit(quit) { break }
+            sleep_ms(25)
+        }
+        backoff = std.num.min<u64>(backoff * 2, 2000)
+    }
+
+}

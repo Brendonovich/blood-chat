@@ -1,0 +1,165 @@
+namespace blood_chat
+
+test "local stream mode peer and fragmented newline JSON" {
+    if std.os.target() is .Windows | .Wasm { return }
+    provide { std.sys.Clock.Live, std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs } {
+        let path = "blood-chat-test-${now_ns()}.sock"
+        let listener = std.sys.Unix.listen_with_mode(path, 1, 0o600u32)?
+        defer { let _ = try std.sys.Fs.remove(path) }
+        defer { let _ = try std.sys.Net.close(move listener) }
+        assert (std.sys.Fs.stat(path)?.mode & 0o777u16) == 0o600u16
+        let a = std.sys.Unix.connect(path)?
+        defer { let _ = try std.sys.Net.close(move a) }
+        let b = std.sys.Unix.accept(listener)?
+        defer { let _ = try std.sys.Net.close(move b) }
+        assert std.sys.Unix.peer(b)?.uid() == std.sys.Unix.peer(a)?.uid()
+        let rx = std.bytes.Bytes.with_capacity(128)
+        std.sys.Net.send(a, std.bytes.of_str("{\"chan").view_of())?
+        while rx.view_of().len < 6 { assert std.sys.Net.recv_upto(b, mut rx, 2)? > 0 }
+        let (partial, rest) = take_line(move rx)
+        assert partial is .None
+        let tail = "nel\":\"a\"}\nbad\n{\"channel\":\"b\"}\n"
+        std.sys.Net.send(a, std.bytes.of_str(tail).view_of())?
+        while rest.view_of().len < tail.len + 6 { assert std.sys.Net.recv_upto(b, mut rest, 128)? > 0 }
+        let (one, more) = take_line(move rest)
+        let (bad, last) = take_line(move more)
+        let (two, end) = take_line(move last)
+        assert std.json.decode<PaneCfg>(one ?? "")?.channel == "a"
+        assert (try std.json.decode<PaneCfg>(bad ?? "")) is .Err(_)
+        assert std.json.decode<PaneCfg>(two ?? "")?.channel == "b"
+        assert end.view_of().len == 0
+    }
+}
+
+test "detached process returns child pid" {
+    if std.os.target() is .Windows | .Wasm { return }
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {
+        let marker = "blood-chat-detach-${now_ns()}.ready"
+        defer { let _ = try std.sys.Fs.remove(marker) }
+        let cmd = std.sys.command("/usr/bin/touch")
+        std.sys.arg(mut cmd, marker)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true,
+        })?
+        let pid = child.pid()
+        match std.sys.IoChild.detach(move child) {
+            .Ok(id) => assert id > 0 && id == pid
+            std.Result.Err { error: std.sys.IoDetachError { child, error } } => { child.abort(); assert false }
+        }
+        let deadline = now_ns() + 2_000_000_000u64
+        while !std.sys.Fs.exists(marker)? && now_ns() < deadline { sleep_ms(5) }
+        assert std.sys.Fs.exists(marker)?
+    }
+}
+
+test "persistence saves and restores window geometry" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        assert load_window_geometry() == WindowGeometry.defaults()
+        let g = WindowGeometry { x: -120.5f32, y: 64.0f32, w: 480.0f32, h: 700.0f32, has_origin: true }
+        assert save_window_geometry(g)
+        assert load_window_geometry() == g
+        // Corrupt or missing files fall back to the centered default frame.
+        std.sys.Fs.write("/home/tester/.config/blood-chat/window.json", b"{bad")?
+        assert load_window_geometry() == WindowGeometry.defaults()
+        // Out-of-range values are clamped on load.
+        std.sys.Fs.write("/home/tester/.config/blood-chat/window.json", b"{\"x\":10,\"y\":20,\"w\":4,\"h\":99999,\"has_origin\":true}")?
+        let fixed = load_window_geometry()
+        assert fixed.has_origin && fixed.x == 10.0f32 && fixed.y == 20.0f32
+        assert fixed.w == WINDOW_MIN_W && fixed.h == WINDOW_MAX_H
+    }
+}
+
+test "desktop window spec restores saved geometry before opening" {
+    let g = WindowGeometry { x: 120.0f32, y: 88.0f32, w: 480.0f32, h: 700.0f32, has_origin: true }
+    let spec = main_window_spec(g)
+    assert spec.kind == .Standard {
+        initial_size: ui.Size.new(480.0f32, 700.0f32),
+        initial_origin: .Some(ui.app.Point.new(120.0f32, 88.0f32)),
+    }
+    let fresh = main_window_spec(WindowGeometry.defaults())
+    assert fresh.kind == .Standard {
+        initial_size: ui.Size.new(WINDOW_DEFAULT_W, WINDOW_DEFAULT_H),
+        initial_origin: .None,
+    }
+}
+
+test "desktop shell opens with persisted window size before first draw" {
+    if std.os.target_os() != 1 { return }
+    provide { ui.WindowHost } {
+        let (_, s) = ut_state(false)
+        s.window_geom = WindowGeometry { x: 120.0f32, y: 88.0f32, w: 480.0f32, h: 700.0f32, has_origin: true }
+        let r = ui.app.Runner.open_headless<AppWin, Msg>()
+        defer r.close()
+        assert r.next(mut s, shell, draw_app, |mut _s, move _msg, mut _cmds| {})
+        let leased = r.take_slot(0)
+        if move leased is .Some(lw) {
+            defer r.restore_slot(0, move lw)
+            let vp = lw.session.scene.vp()
+            assert vp.w == 480.0f32 && vp.h == 700.0f32
+        } else { assert false }
+    }
+}
+
+test "desktop renders headless pixels and accepts resize and pointer input" {
+    if std.os.target_os() != 1 { return }
+    provide { ui.WindowHost } {
+        let (_, s) = ut_state(false)
+        let r = ui.app.Runner.open_headless<AppWin, Msg>()
+        defer r.close()
+        assert r.next(mut s, shell, draw_app, |mut _s, move _msg, mut _cmds| {})
+        let leased = r.take_slot(0)
+        if move leased is .Some(lw) {
+            defer r.restore_slot(0, move lw)
+            assert lw.sh.present_offscreen(mut lw.session.scene, .Paint, false) > 0
+            let n = lw.sh.pixel_size().byte_len()
+            assert n == 1040u64 * 1720u64 * 4u64
+            let pixels = std.buf.filled<u8>(n, 0)
+            let dst = std.buf.slice_u8_mut(mut pixels, 0, n)
+            assert lw.sh.read_pixels(mut dst) == n
+            assert pixels.get(n / 2 + 3) > 0
+            lw.sh.set_logical_size(400, 300)
+            assert lw.sh.post_event(ui.engine.EV_MOVE, 0, 160, 320)
+        } else { assert false }
+        assert r.next(mut s, shell, draw_app, |mut _s, move _msg, mut _cmds| {})
+        let after = r.take_slot(0)
+        if move after is .Some(lw) {
+            defer r.restore_slot(0, move lw)
+            assert lw.sh.pixel_size().w == 800 && lw.sh.pixel_size().h == 600
+            assert lw.session.scene.eph.pointer_x == 10.0 && lw.session.scene.eph.pointer_y == 20.0
+        } else { assert false }
+    }
+}
+
+test "desktop opens dedicated tooltip window when hover_external is enabled" {
+    if std.os.target_os() != 1 { return }
+    provide { ui.WindowHost } {
+        let (_, s) = ut_state(false)
+        s.hover_external = true
+        s.hover_tip.phase = HOVER_TIP_SHOWN
+        s.hover_tip.card = HoverCard {
+            kind: HOVER_EMOTE,
+            key: "e1".clone(),
+            title: "catJAM".clone(),
+            subtitle: "BTTV emote".clone(),
+            x: 40.0f32, y: 40.0f32, row_h: 28.0f32,
+            chat_w: 400.0f32, chat_h: 600.0f32,
+            title_w: 50.0f32, sub_w: 64.0f32,
+        }
+        s.tooltip_win = compute_tooltip_layout(
+            s, s.hover_tip.card, 100.0f32, 800.0f32,
+            ui.Rect.new(0.0f32, 0.0f32, 1440.0f32, 900.0f32),
+        )
+        let r = ui.app.Runner.open_headless<AppWin, Msg>()
+        defer r.close()
+        assert r.next(mut s, shell, draw_app, |mut _s, move _msg, mut _cmds| {})
+        assert r.find_slot(AppWin.Main) is .Some(_)
+        if r.find_slot(AppWin.Tooltip) is .Some(ix) {
+            let leased = r.take_slot(ix)
+            if move leased is .Some(lw) {
+                defer r.restore_slot(ix, move lw)
+                assert lw.sh.present_offscreen(mut lw.session.scene, .Paint, false) > 0
+            } else { assert false }
+        } else { assert false }
+    }
+}

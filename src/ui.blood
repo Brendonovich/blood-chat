@@ -28,6 +28,7 @@ fn col_accent_soft() -> ui.Color { ui.Color.from_rgb(0xff917b, 1.0) }
 fn col_success() -> ui.Color { ui.Color.from_rgb(0x6bd586, 1.0) }
 fn col_warning() -> ui.Color { ui.Color.from_rgb(0xf2cf76, 1.0) }
 fn col_danger() -> ui.Color { ui.Color.from_rgb(0xf17471, 1.0) }
+fn col_live() -> ui.Color { ui.Color.from_rgb(0xff3b30, 1.0) }
 fn col_info() -> ui.Color { ui.Color.from_rgb(0x7698fd, 1.0) }
 fn col_contrast() -> ui.Color { ui.Color.from_rgb(0xdbdbdb, 1.0) }
 fn col_ink() -> ui.Color { ui.Color.from_rgb(0x161616, 1.0) }
@@ -35,6 +36,7 @@ fn col_on_accent() -> ui.Color { ui.Color.from_rgb(0x161616, 1.0) }
 
 const TEXT_RGB: u32 = 0xfafafau32
 const MUTED_RGB: u32 = 0xaeaeaeu32
+const LINK_RGB: u32 = 0x7698fdu32
 const AUTHOR_FALLBACK_RGB: u32 = 0xfafafau32
 
 fn tone_color(tone: u8) -> ui.Color {
@@ -49,7 +51,7 @@ fn tone_color(tone: u8) -> ui.Color {
 }
 
 fn body_font(s: AppState) -> ui.Font {
-    ui.Font.sized(s.settings.font_pt.to_f32(), ui.FACE_REGULAR)
+    ui.Font.sized(s.settings.font_pt.to_f32(), ui.FACE_MEDIUM)
 }
 
 fn bold_font(s: AppState) -> ui.Font {
@@ -60,13 +62,12 @@ fn small_font() -> ui.Font { ui.Font.sized(11.0, ui.FACE_MEDIUM) }
 fn tiny_font() -> ui.Font { ui.Font.sized(10.0, ui.FACE_SEMIBOLD) }
 fn title_font() -> ui.Font { ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }
 
-fn composer_id() -> ui.Id {
-    ui.key("root").child("shell").child("body").child("main").child("composer_bar").child("composer_shell").child("composer_field")
+fn composer_id_at(pi: u64) -> ui.Id {
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(pi).child("pane_body").child("composer_bar").child("composer_edge").child("composer_shell").child("composer_field")
 }
 
-fn caps_font() -> ui.Font {
-    let base = ui.Font.sized(9.5, ui.FACE_SEMIBOLD)
-    ui.Font { letter_spacing: 0.6, ..base }
+fn composer_id(s: AppState) -> ui.Id {
+    composer_id_at(active_pane_index(s))
 }
 
 fn icon_spec(color: ui.Color) -> ui.IconSpec {
@@ -142,8 +143,23 @@ fn chip_small<M>(mut v: ui.View<M>, key: str, label: str, kind: u8, move msg: M)
     }
 }
 
-/// A square icon button using an SF Symbol.
-fn icon_chip<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, move msg: M) {
+/// Connection status dot. With `slot > 0` it occupies a square slot matching icon_chip so it
+/// shares the same 24 pt alignment grid as the toolbar icons.
+fn status_dot<M>(mut v: ui.View<M>, key: str, online: bool, slot: f32) {
+    let col = if online { col_success() } else { col_warning() }
+    let dot_st = v.style(ui.Style { bg: .Some(col), radius: 2.5 })
+    let dot_box = ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: dot_st }
+    if slot > 0.0 {
+        v.col(key, ui.Box { w: .Fixed { pt: slot }, h: .Fixed { pt: slot }, align: .Center, justify: .Center }) { mut v =>
+            v.rect("dot", dot_box)
+        }
+    } else {
+        v.rect(key, dot_box)
+    }
+}
+
+/// A square icon button using an SF Symbol, at an explicit button and glyph size.
+fn icon_chip_sized<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, box_pt: f32, icon_pt: f32, move msg: M) {
     let base = if kind == 2u8 { col_contrast() }
         else if kind == 1u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.009) }
         else { ui.Color.clear() }
@@ -155,9 +171,53 @@ fn icon_chip<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, move msg: M)
         bg: .Some(base), hover_bg: .Some(hover), radius: 5.0,
         border_w: bw, border: .Some(bcol), hover_border: .Some(col_border_strong()),
     })
+    v.col(key, ui.Box { w: .Fixed { pt: box_pt }, h: .Fixed { pt: box_pt }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.icon("ico", symbol, ui.Size.new(icon_pt, icon_pt), icon_spec(ic))
+    }
+}
+
+/// A 24 pt square icon button for the top bar.
+fn icon_chip<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, move msg: M) {
+    icon_chip_sized(mut v, key, symbol, kind, 24.0, 12.0, move msg)
+}
+
+/// A 20 pt square icon button that aligns with the 20 pt pane title button.
+fn pane_icon_chip<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, move msg: M) {
+    icon_chip_sized(mut v, key, symbol, kind, 20.0, 14.0, move msg)
+}
+
+fn modal_close_button(mut v: ui.View<Msg>, key: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.018)),
+        pressed_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.035)),
+        radius: 5.0,
+    })
     v.col(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
-        v.icon("ico", symbol, ui.Size.new(12.0, 12.0), icon_spec(ic))
+        v.icon("ico", "xmark", ui.Size.new(11.0, 11.0), icon_spec(col_dim()))
+    }
+}
+
+/// 28 pt toolbar control used by the composer, matching OpenCode desktop's 28x28 buttons.
+fn composer_icon_chip<M>(mut v: ui.View<M>, key: str, symbol: str, kind: u8, move msg: M) {
+    let base = if kind == 2u8 { col_contrast() }
+        else if kind == 1u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.009) }
+        else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.032) }
+    let hover = if kind == 2u8 { ui.Color.over_srgb(col_contrast(), col_text(), 0.22) }
+        else if kind == 0u8 { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.060) }
+        else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.030) }
+    let ic = if kind == 2u8 { col_ink() } else if kind == 0u8 { ui.Color.from_rgb(0xfafafa, 0.84) } else { col_text() }
+    let bw: f32 = if kind == 1u8 || kind == 0u8 { 0.5 } else { 0.0 }
+    let bcol = if kind == 1u8 || kind == 0u8 { col_border() } else { ui.Color.clear() }
+    let st = v.style(ui.Style {
+        bg: .Some(base), hover_bg: .Some(hover), pressed_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.075)), radius: 7.0,
+        border_w: bw, border: .Some(bcol), hover_border: .Some(col_border_strong()),
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.icon("ico", symbol, ui.Size.new(15.0, 15.0), icon_spec(ic))
     }
 }
 
@@ -192,27 +252,48 @@ pub fn draw_main(_w: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { bg: .Some(col_root()) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            // Top-level 28 pt title strip: traffic lights on the left, tabs and compact actions inline.
+            // Top-level 36 pt title strip: traffic lights on the left, tabs and compact actions inline.
             draw_topbar(s, mut v)
-            let body_st = v.style(ui.Style { pad: ui.Insets { left: 5.0, top: 0.0, right: 5.0, bottom: 5.0 } })
+            let body_st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 } })
             v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: body_st }) { mut v =>
-                let panel_st = v.style(ui.Style {
-                    bg: .Some(col_bg()), radius: 8.0,
-                    border_w: 0.5, border: .Some(col_border()),
-                    shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.20,
-                    clip_children: true,
+                v.stack("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                    let hover = HoverCard {}
+                    draw_panes(s, mut v, vw - 16.0, mut hover)
+                    if hover.kind != HOVER_NONE {
+                        hover.title_w = v.measure_text(hover.title.clone(), ui.Font.sized(12.5, ui.FACE_SEMIBOLD))
+                        hover.sub_w = if hover.subtitle.len > 0u64 { v.measure_text(hover.subtitle.clone(), ui.Font.sized(11.0, ui.FACE_MEDIUM)) } else { 0.0f32 }
+                    }
+                    if s.hover_external && !s.tooltip_win.pointer_inside {
+                        store_hover_probe(s, HoverCard {})
+                    } else {
+                        store_hover_probe(s, hover)
+                    }
+                    if !s.hover_external {
+                        draw_hover_overlay(s, mut v, hover)
+                    }
                 })
-                v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panel_st }) { mut v =>
-                    draw_panes(s, mut v, vw - 10.0)
-                    draw_composer(s, mut v)
-                }
             }
+        }
+        if s.tab_menu_open {
+            draw_tab_menu(s, mut v, vw, vh)
         }
         // Window shortcuts.
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenSearch)
         v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings)
-        v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .OpenEmotes)
+        v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .OpenEmotes { channel: active_channel(s) })
         v.key(ui.KeyIn.Escape, ui.Mods {}, .Escape)
+        // Typing anywhere in the chat view should start composing, even when focus is not on the input.
+        let auto_ch: u32 = 32u32
+        while auto_ch <= 126u32 {
+            if auto_ch == 32u32 {
+                v.key(ui.KeyIn.Space, ui.Mods {}, .ComposerType { ch: 32u32 })
+                v.key(ui.KeyIn.Space, ui.Mods { shift: true }, .ComposerType { ch: 32u32 })
+            } else {
+                v.key(ui.KeyIn.Char { ch: auto_ch }, ui.Mods {}, .ComposerType { ch: auto_ch })
+                v.key(ui.KeyIn.Char { ch: auto_ch }, ui.Mods { shift: true }, .ComposerType { ch: auto_ch })
+            }
+            auto_ch += 1u32
+        }
         if !(s.modal is Modal.None) {
             draw_modal(s, mut v, vw, vh)
         }
@@ -220,31 +301,278 @@ pub fn draw_main(_w: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
             draw_toast(s, mut v, vw, vh)
         }
     }
+    // Rebuild on every resize frame so layout wraps text and newly arrived chat rows appear
+    // while the window is still being dragged (macOS edge drags stay in the normal event loop via mac_chrome).
+    v.reads_viewport = true
+}
+
+fn user_initial(name: str, login: str) -> str {
+    let source = if name.len > 0u64 { name } else { login }
+    if source.len == 0u64 { return "?" }
+    let mut_k: u64 = 1u64
+    while mut_k < source.len && !source.is_char_boundary(mut_k) { mut_k += 1u64 }
+    let out = source[0u64..mut_k].clone()
+    if out.len == 0u64 { "?" } else { out }
+}
+
+fn user_badge_line(s: AppState, uw: UserWindow) -> str {
+    let out: str = ""
+    let n = if uw.badges.len() > 4u64 { 4u64 } else { uw.badges.len() }
+    for i in 0..n {
+        if i > 0u64 { out.push(" · ") }
+        let b = uw.badges[i]
+        let (title, _desc) = resolve_badge_title(s, uw.last_channel.clone(), b.name.clone(), b.version.clone())
+        out.push(if title.len > 0u64 { title } else { b.name.clone() })
+    }
+    out
+}
+
+fn draw_user_stat(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, card_st: ui.StyleId) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+        v.text("label", label, v.style(ui.Style { font: tiny_font(), color: .Some(col_dim()) }))
+        v.text("value", value, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
+    })
+}
+
+fn draw_user_detail_row(mut v: ui.View<Msg>, key: str, label: str, value: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }, |mut v| {
+        v.col("label_col", ui.Box { w: .Fixed { pt: 76.0 }, h: .Hug }, |mut v| {
+            v.text("label", label, v.style(ui.Style { font: tiny_font(), color: .Some(col_dim()) }))
+        })
+        v.text("value", value, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+    })
+}
+
+/// Session profile window: avatar/name/badges, activity statistics and the latest session
+/// messages from that chatter. Shared by the desktop's regular window and the OBS dock's floating
+/// dock window.
+pub fn draw_user_window(s: AppState, mut v: ui.View<Msg>) {
+    let vw = v.vp().w
+    let uw = s.user_window
+    let root_st = v.style(ui.Style { bg: .Some(col_bg()) })
+    let body_w = if vw > 28.0 { vw - 28.0 } else { 260.0 }
+    v.col("user_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+        let body_st = v.style(ui.Style { pad: ui.Insets.all(14.0) })
+        v.col("user_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_st }) { mut v =>
+            if !uw.open || uw.login.len == 0u64 {
+                v.col("user_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("t", "No user selected", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                }
+            } else {
+                let avatar_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(uw.color, 1.0)), radius: 21.0 })
+                v.row("user_profile", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.col("avatar", ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 42.0 }, align: .Center, justify: .Center, style: avatar_st }, |mut v| {
+                        v.text("initial", user_initial(uw.display.clone(), uw.login.clone()), v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(col_ink()) }))
+                    })
+                    v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                        let shown = if uw.display.len > 0u64 { uw.display.clone() } else { uw.login.clone() }
+                        v.text("display", shown, v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(ui.Color.from_rgb(uw.color, 1.0)) }))
+                        let handle: str = "@"
+                        handle.push(uw.login.clone())
+                        if s.active_login.len > 0u64 && std.text.ascii_lower_str(s.active_login.clone()) == uw.login { handle.push(" · you") }
+                        v.text("login", handle, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                        let badges = user_badge_line(s, uw)
+                        if badges.len > 0u64 {
+                            v.text("badges", badges, v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_accent_soft()) }))
+                        }
+                    })
+                    modal_close_button(mut v, "close", .CloseUserWindow)
+                }
+                let card_st = v.style(ui.Style {
+                    bg: .Some(col_surface()), radius: 8.0, border_w: 0.5, border: .Some(col_border()), pad: ui.Insets.all(10.0),
+                })
+                let channels_val = fmt_usize(uw.channel_count)
+                let bits_val = fmt_usize(uw.bits)
+                let hl_val = fmt_usize(uw.highlights)
+                let msgs_val = fmt_usize(uw.message_count)
+                if body_w >= 330.0 {
+                    let cw = (body_w - 18.0) / 4.0
+                    v.row("stats_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        draw_user_stat(mut v, "stat_msgs", "MESSAGES", msgs_val, cw, card_st)
+                        draw_user_stat(mut v, "stat_channels", "CHANNELS", channels_val, cw, card_st)
+                        draw_user_stat(mut v, "stat_bits", "BITS", bits_val, cw, card_st)
+                        draw_user_stat(mut v, "stat_hl", "HIGHLIGHTS", hl_val, cw, card_st)
+                    }
+                } else {
+                    let cw = (body_w - 6.0) / 2.0
+                    v.col("stats_grid", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        v.row("stats_row_a", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            draw_user_stat(mut v, "stat_msgs", "MESSAGES", msgs_val, cw, card_st)
+                            draw_user_stat(mut v, "stat_channels", "CHANNELS", channels_val, cw, card_st)
+                        }
+                        v.row("stats_row_b", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            draw_user_stat(mut v, "stat_bits", "BITS", bits_val, cw, card_st)
+                            draw_user_stat(mut v, "stat_hl", "HIGHLIGHTS", hl_val, cw, card_st)
+                        }
+                    }
+                }
+                let detail_st = v.style(ui.Style {
+                    bg: .Some(col_surface()), radius: 8.0, border_w: 0.5, border: .Some(col_border()), pad: ui.Insets.all(12.0),
+                })
+                let first_val = if uw.first_time.len > 0u64 {
+                    let t = uw.first_time.clone()
+                    t.push(" · #")
+                    t.push(uw.first_channel.clone())
+                    t
+                } else { "No messages this session".clone() }
+                let last_val = if uw.last_time.len > 0u64 {
+                    let t = uw.last_time.clone()
+                    t.push(" · #")
+                    t.push(uw.last_channel.clone())
+                    t
+                } else { "—".clone() }
+                v.col("details", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: detail_st }) { mut v =>
+                    draw_user_detail_row(mut v, "first", "FIRST SEEN", first_val)
+                    inset_hairline(mut v, "detail_rule", 0.0)
+                    draw_user_detail_row(mut v, "last", "LAST SEEN", last_val)
+                }
+                let count_line = if uw.message_count == 0u64 {
+                    "No messages".clone()
+                } else if uw.truncated {
+                    let c = "Latest "; c.push_u64(USER_LOG_LIMIT); c.push(" of "); c.push_u64(uw.message_count)
+                    c
+                } else {
+                    let c = fmt_usize(uw.message_count); c.push(" total"); c
+                }
+                v.row("log_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("label", "SESSION MESSAGES", v.style(ui.Style { font: tiny_font(), color: .Some(col_dim()) }))
+                    v.space()
+                    v.text("count", count_line, v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                }
+                let time_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
+                let channel_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(col_info()) })
+                let bits_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(col_accent_soft()) })
+                let flag_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), color: .Some(col_accent()) })
+                v.scroll("user_log_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
+                    let n = uw.messages.len()
+                    if n == 0u64 {
+                        v.col("empty_log", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 4.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }, |mut v| {
+                            v.text("t", "No chat messages from this user in this session.", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                        })
+                    } else {
+                        for ri in 0..n {
+                            let m = uw.messages[n - 1u64 - ri]
+                            let row_bg = if m.highlight {
+                                ui.Color.over_srgb(col_bg(), col_accent(), if m.mention { 0.13 } else { 0.07 })
+                            } else { ui.Color.clear() }
+                            let row_st = v.style(ui.Style {
+                                bg: .Some(row_bg), hover_bg: .Some(ui.Color.over_srgb(col_bg(), col_text(), 0.035)), radius: 5.0,
+                                pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 },
+                            })
+                            v.col_ix(ri, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: row_st }, |mut v| {
+                                v.row("meta", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                                    let tm = if m.time.len > 0u64 { m.time.clone() } else { "--:--".clone() }
+                                    v.text("time", tm, time_st)
+                                    let ch = "#"
+                                    ch.push(m.channel.clone())
+                                    v.text("channel", ch, channel_st)
+                                    if m.bits > 0u64 {
+                                        let bits = "+"
+                                        bits.push_u64(m.bits)
+                                        v.text("bits", bits, bits_st)
+                                    }
+                                    if m.highlight || m.mention {
+                                        v.text("flag", if m.mention { "MENTION" } else { "HIGHLIGHT" }, flag_st)
+                                    }
+                                    v.space()
+                                })
+                                let body = if m.kind == MSG_ACTION {
+                                    let b = "* "
+                                    b.push(m.text.clone())
+                                    b
+                                } else { m.text.clone() }
+                                let body_color = if m.kind == MSG_ACTION { ui.Color.from_rgb(uw.color, 1.0) } else { col_text() }
+                                v.text("body", body, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(body_color) }))
+                            })
+                        }
+                    }
+                })
+            }
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseUserWindow)
+    v.reads_viewport = true
+}
+
+fn topbar_needs_compact<M>(mut v: ui.View<M>, s: AppState) -> bool {
+    let vw = v.vp().w
+    let has_close = s.tabs.len() > 1u64
+    let width = 82.0f32 + 8.0f32
+    let children = 0u64
+    for i in 0..s.tabs.len() {
+        let active = i == s.active_tab
+        let font = ui.Font.sized(11.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        let lw = v.measure_text(tab_label(s, s.tabs[i]), font)
+        width += 10.0f32 + lw + if has_close { 4.0f32 + 16.0f32 + 3.0f32 } else { 10.0f32 }
+        children += 1u64
+    }
+    width += 24.0f32 + 24.0f32 + 24.0f32 + 24.0f32
+    children += 4u64
+    width += 3.0f32 * (children + 1u64).to_f32()
+    vw < 400.0f32 || width > vw
+}
+
+fn fit_label<M>(mut v: ui.View<M>, text: str, font: ui.Font, max_w: f32) -> str {
+    if max_w <= 0.0f32 { return "" }
+    if v.measure_text(text.clone(), font) <= max_w { return text.clone() }
+    let k = text.len
+    while k > 0u64 {
+        let cc = text.floor_char_boundary(k)
+        let candidate = text[0u64..cc].clone()
+        candidate.push("…")
+        if v.measure_text(candidate.clone(), font) <= max_w {
+            return candidate
+        }
+        if cc == 0u64 { break }
+        k = cc - 1u64
+    }
+    "".clone()
 }
 
 fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
-    let bar_st = v.style(ui.Style { bg: .Some(col_root()), pad: ui.Insets { left: 92.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+    let bar_st = v.style(ui.Style { bg: .Some(col_root()), pad: ui.Insets { left: 82.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    if topbar_needs_compact(mut v, s) {
+        let ti = active_tab_index(s)
+        let lbl = if ti < s.tabs.len() { tab_label(s, s.tabs[ti]) } else { "" }
+        let font = ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+        let max_lbl_w = v.vp().w - 82.0f32 - 8.0f32 - 10.0f32 - 10.0f32 - 4.0f32 - 12.0f32
+        let shown = fit_label(mut v, lbl, font, max_lbl_w)
+        let tab_bg = col_raised()
+        let tab_hover = ui.Color.over_srgb(col_raised(), col_text(), 0.05)
+        let tab_st = v.style(ui.Style {
+            bg: .Some(tab_bg), hover_bg: .Some(tab_hover), radius: 5.0,
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 },
+            border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border()),
+        })
+        v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 3.0, align: .Center, style: bar_st }) { mut v =>
+            v.row("active_tab_menu", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center, style: tab_st }) { mut v =>
+                v.on_click(.ToggleTabMenu)
+                v.text("lbl", shown, v.style(ui.Style { font, color: .Some(col_text()) }))
+                v.space()
+                let chev = icon_spec(if s.tab_menu_open { col_text() } else { col_dim() })
+                v.icon("chev", "chevron.down", ui.Size.new(8.0, 8.0), chev)
+            }
+        }
+        return
+    }
     v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 3.0, align: .Center, style: bar_st }) { mut v =>
         for i in 0..s.tabs.len() {
             let active = i == s.active_tab
             let tab = s.tabs[i]
             let tab_bg = if active { col_raised() } else { ui.Color.clear() }
             let tab_hover = if active { ui.Color.over_srgb(col_raised(), col_text(), 0.05) } else { col_hover() }
+            let has_close = s.tabs.len() > 1u64
             let tab_st = v.style(ui.Style {
                 bg: .Some(tab_bg), hover_bg: .Some(tab_hover), radius: 5.0,
-                pad: ui.Insets { left: 7.0, top: 0.0, right: 2.0, bottom: 0.0 },
+                pad: ui.Insets { left: 10.0, top: 0.0, right: if has_close { 3.0 } else { 10.0 }, bottom: 0.0 },
                 border_w: if active { 0.5 } else { 0.0 }, border: .Some(col_border()),
                 hover_border: .Some(col_border()),
             })
-            let lbl = tab_label(tab)
-            v.row_ix(1000u64 + i, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 5.0, align: .Center, style: tab_st }) { mut v =>
+            let lbl = tab_label(s, tab)
+            v.row_ix(1000u64 + i, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center, style: tab_st }) { mut v =>
                 v.on_click(.SelectTab { ix: i })
-                if active {
-                    let mark_st = v.style(ui.Style { bg: .Some(col_accent()), radius: 1.0 })
-                    v.rect("tab_mark", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 10.0 }, style: mark_st })
-                }
                 v.text("lbl", lbl, v.style(ui.Style { font: ui.Font.sized(11.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(if active { col_text() } else { col_muted() }) }))
-                if s.tabs.len() > 1u64 {
+                if has_close {
                     let close_st = v.style(ui.Style {
                         bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.014)),
                         radius: 3.0,
@@ -258,20 +586,104 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
         }
         icon_chip(mut v, "tab_add", "plus", 0u8, .OpenNewTabPicker)
         v.space()
-        let on_col = if s.online { col_success() } else { col_warning() }
-        let on_st = v.style(ui.Style { bg: .Some(on_col), radius: 2.5 })
-        v.rect("net_dot", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: on_st })
+        status_dot(mut v, "net_dot", s.online, 24.0)
         icon_chip(mut v, "search_btn", "magnifyingglass", 0u8, .OpenSearch)
-        icon_chip(mut v, "acct_btn", "person", if s.account_login.len > 0u64 { 1u8 } else { 0u8 }, .OpenAccount)
         icon_chip(mut v, "settings_btn", "gearshape", 0u8, .OpenSettings)
     }
 }
 
-fn tab_label(t: TabState) -> str {
+fn menu_action<M>(mut v: ui.View<M>, key: str, symbol: str, label: str, move msg: M) {
+    let row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(col_raised()), radius: 4.0,
+        pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 },
+    })
+    let spec = ui.IconSpec { tint: .Color { color: col_muted() }, pt_size: 12.0 }
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 25.0 }, gap: 7.0, align: .Center, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.icon("ico", symbol, ui.Size.new(11.0, 11.0), spec)
+        v.text("lbl", label, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+    }
+}
+
+fn draw_tab_menu(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: true })
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: true })
+    let menu_border = ui.Color.from_rgb(0x2c2c2c, 1.0)
+    let menu_st = v.style(ui.Style {
+        overlay: true, blocks_input: true,
+        bg: .Some(col_root()), radius: 8.0,
+        border_w: 0.5, border: .Some(menu_border),
+        shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.55,
+        pad: ui.Insets.all(4.0),
+    })
+    let pos_st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 37.0, right: 8.0, bottom: 8.0 } })
+    let avail = vw - 16.0f32
+    let menu_w = if avail < 216.0f32 { avail } else { 216.0f32 }
+    let n = s.tabs.len()
+    let raw_list_h = n.to_f32() * 26.0f32 + if n > 1u64 { (n - 1u64).to_f32() * 1.0f32 } else { 0.0f32 }
+    let max_list_h = if vh - 154.0f32 > 78.0f32 { vh - 154.0f32 } else { 78.0f32 }
+    let list_h = if raw_list_h > max_list_h { max_list_h } else { raw_list_h }
+    let has_close = s.tabs.len() > 1u64
+    let lbl_max_w = menu_w - 8.0f32 - 12.0f32 - if has_close { 18.0f32 } else { 0.0f32 }
+    v.stack("tab_menu", ui.Box { w: .Fill, h: .Fill, style: layer_st }) { mut v =>
+        v.col("tab_menu_backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st }) { mut v =>
+            v.on_click(.CloseTabMenu)
+        }
+        v.col("tab_menu_pos", ui.Box { w: .Fill, h: .Fill, align: .End, style: pos_st }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: menu_w }, h: .Hug, gap: 2.0, style: menu_st }) { mut v =>
+                if n > 0u64 {
+                    v.scroll("tab_menu_list", ui.Box { w: .Fill, h: .Fixed { pt: list_h }, gap: 1.0 }, |mut v| {
+                        for i in 0..s.tabs.len() {
+                            let active = i == s.active_tab
+                            let has_close_row = s.tabs.len() > 1u64
+                            let row_bg = if active { col_raised() } else { ui.Color.clear() }
+                            let row_hover = if active { ui.Color.over_srgb(col_raised(), col_text(), 0.05) } else { col_raised() }
+                            let row_st = v.style(ui.Style {
+                                bg: .Some(row_bg), hover_bg: .Some(row_hover), radius: 4.0,
+                                pad: ui.Insets { left: 6.0, top: 0.0, right: if has_close_row { 3.0 } else { 6.0 }, bottom: 0.0 },
+                                border_w: if active { 0.5 } else { 0.0 }, border: .Some(col_border()),
+                                hover_border: .Some(col_border()),
+                            })
+                            let lbl_font = ui.Font.sized(11.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                            let shown = fit_label(mut v, tab_label(s, s.tabs[i]), lbl_font, lbl_max_w)
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 3.0, align: .Center, style: row_st }) { mut v =>
+                                v.on_click(.SelectTab { ix: i })
+                                v.text("lbl", shown, v.style(ui.Style { font: lbl_font, color: .Some(if active { col_text() } else { col_muted() }) }))
+                                v.space()
+                                if has_close_row {
+                                    let close_st = v.style(ui.Style {
+                                        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.014)),
+                                        radius: 3.0,
+                                    })
+                                    v.col("tab_close", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center, style: close_st }) { mut v =>
+                                        v.on_click(.CloseTab { ix: i })
+                                        v.icon("ico", "xmark", ui.Size.new(6.0, 6.0), icon_spec(col_dim()))
+                                    }
+                                }
+                            }
+                        }
+                    })
+                }
+                inset_hairline(mut v, "tab_menu_rule", 2.0)
+                let status_st = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+                v.row("tab_menu_status", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 7.0, align: .Center, style: status_st }) { mut v =>
+                    status_dot(mut v, "net_dot", s.online, 0.0)
+                    v.text("lbl", if s.online { "Connected" } else { "Connecting…" }, v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+                }
+                inset_hairline(mut v, "tab_menu_rule_2", 2.0)
+                menu_action(mut v, "menu_new_tab", "plus", "New tab", .OpenNewTabPicker)
+                menu_action(mut v, "menu_search", "magnifyingglass", "Search", .OpenSearch)
+                menu_action(mut v, "menu_settings", "gearshape", "Settings", .OpenSettings)
+            }
+        }
+    }
+}
+
+fn tab_label(s: AppState, t: TabState) -> str {
     let out: str = ""
     for i in 0..t.panes.len() {
         if i > 0u64 { out.push(" + ") }
-        out.push(t.panes[i].channel.clone())
+        out.push(display_name_for(s, t.panes[i].channel.clone()))
     }
     out
 }
@@ -280,50 +692,76 @@ fn tab_label(t: TabState) -> str {
 // Panes and chat rows
 // ---------------------------------------------------------------------------
 
-fn draw_panes(s: AppState, mut v: ui.View<Msg>, main_w: f32) {
+fn draw_panes(s: AppState, mut v: ui.View<Msg>, main_w: f32, mut hover: HoverCard) {
     let ti = active_tab_index(s)
     if ti >= s.tabs.len() { return }
     let tab = s.tabs[ti]
     let n = tab.panes.len()
     if n == 0u64 { return }
-    let panes_st = v.style(ui.Style { bg: .Some(col_border_muted()) })
+    let vh = v.vp().h
+    let main_h = vh - 44.0f32
+    let pane_h = if n > 1u64 { (main_h - 8.0f32 * (n - 1u64).to_f32()) / n.to_f32() } else { main_h }
+    let pane_st = v.style(ui.Style {
+        radius: 8.0, pad: ui.Insets.all(0.5),
+        gradient: .Some(hex_edge_grad(hex_edge_top(), hex_edge_bottom())),
+        shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.20,
+    })
+    let pane_body_st = v.style(ui.Style {
+        bg: .Some(col_bg()), radius: 7.5, clip_children: true,
+    })
     if n > 1u64 {
-        // Split panes stack vertically: full-width chat reads better in thin windows and stays fluid.
-        v.col("panes", ui.Box { w: .Fill, h: .Fill, gap: 1.0, style: panes_st }) { mut v =>
+        // Split panes stack vertically as dedicated cards: full-width chat reads better in thin windows and stays fluid.
+        v.col("panes", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
             for pi in 0..n {
                 let pane = tab.panes[pi]
                 let active = pi == tab.active
-                let pane_st = v.style(ui.Style { bg: .Some(col_bg()) })
                 v.col_ix(pi, ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
                     v.on_click(.SelectPane { tab: ti, pane: pi })
-                    draw_pane_header(s, mut v, ti, pi, pane, active, n)
-                    draw_chat(s, mut v, pane, active, main_w)
+                    v.col("pane_body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_body_st }) { mut v =>
+                        let pane_y = pi.to_f32() * (pane_h + 8.0f32)
+                        draw_pane_header(s, mut v, ti, pi, pane, active, n)
+                        draw_chat(s, mut v, ti, pi, pane, active, main_w, mut hover, 0.5f32, pane_y + 28.5f32)
+                        draw_composer(s, mut v, ti, pi, pane)
+                    }
                 }
             }
         }
     } else {
         let pane = tab.panes[0u64]
-        let pane_st = v.style(ui.Style { bg: .Some(col_bg()) })
-        v.col("panes", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panes_st }) { mut v =>
+        v.col("panes", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             v.col_ix(0u64, ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
                 v.on_click(.SelectPane { tab: ti, pane: 0u64 })
-                draw_pane_header(s, mut v, ti, 0u64, pane, true, n)
-                draw_chat(s, mut v, pane, true, main_w)
+                v.col("pane_body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_body_st }) { mut v =>
+                    draw_pane_header(s, mut v, ti, 0u64, pane, true, n)
+                    draw_chat(s, mut v, ti, 0u64, pane, true, main_w, mut hover, 0.5f32, 28.5f32)
+                    draw_composer(s, mut v, ti, 0u64, pane)
+                }
             }
         }
     }
 }
 
 fn draw_pane_header(s: AppState, mut v: ui.View<Msg>, ti: u64, pi: u64, pane: PaneState, active: bool, n_panes: u64) {
-    let h_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+    let h_st = v.style(ui.Style { bg: .Some(col_surface()), pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } })
     v.row("pane_head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, style: h_st }) { mut v =>
-        v.icon("hash", "number", ui.Size.new(10.0, 10.0), icon_spec(if active { col_accent() } else { col_dim() }))
-        let nm = pane.channel.clone()
-        v.text("name", nm, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(if active { col_text() } else { col_muted() }) }))
+        let name_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(col_hover()), radius: 4.0,
+            pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 },
+        })
+        v.row("name_btn", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, gap: 0.0, align: .Center, style: name_st }) { mut v =>
+            v.on_click(.OpenPaneChannelPicker { tab: ti, pane: pi })
+            let nm = display_name_for(s, pane.channel.clone())
+            v.text("name", nm, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(if active { col_text() } else { col_muted() }) }))
+        }
+        let is_live = if s.channels.get_view(pane.channel) is .Some(cs) { cs.live } else { false }
+        if is_live {
+            let dot_st = v.style(ui.Style { bg: .Some(col_live()), radius: 3.0 })
+            v.rect("live_dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+        }
         if pane.paused {
             let paused_st = v.style(ui.Style {
-                bg: .Some(ui.Color.over_srgb(col_bg(), col_accent(), 0.14)), radius: 4.0,
-                border_w: 0.5, border: .Some(ui.Color.over_srgb(col_bg(), col_accent(), 0.30)),
+                bg: .Some(ui.Color.over_srgb(col_surface(), col_accent(), 0.14)), radius: 4.0,
+                border_w: 0.5, border: .Some(ui.Color.over_srgb(col_surface(), col_accent(), 0.30)),
                 pad: ui.Insets.xy(4.0, 1.0),
             })
             v.col("paused_pill", ui.Box { w: .Hug, h: .Hug, style: paused_st }, |mut v| {
@@ -332,108 +770,343 @@ fn draw_pane_header(s: AppState, mut v: ui.View<Msg>, ti: u64, pi: u64, pane: Pa
         }
         v.space()
         if n_panes == 1u64 {
-            icon_chip(mut v, "split", "rectangle.split.2x1", 0u8, .OpenSplitPicker)
+            pane_icon_chip(mut v, "split", "rectangle.split.2x1", 0u8, .OpenSplitPicker)
         }
-        let pause_ico = if pane.paused { "play.fill".clone() } else { "pause.fill".clone() }
-        icon_chip(mut v, "pause", pause_ico, 0u8, .TogglePanePause { tab: ti, pane: pi })
         if n_panes > 1u64 {
-            icon_chip(mut v, "close_pane", "xmark", 0u8, .ClosePane { tab: ti, pane: pi })
+            pane_icon_chip(mut v, "close_pane", "xmark", 0u8, .ClosePane { tab: ti, pane: pi })
         }
     }
-    inset_hairline(mut v, "pane_rule", 8.0)
+    inset_hairline(mut v, "pane_rule", 0.0)
 }
 
 fn emote_frame_id(s: AppState, url: str) -> ui.ImageId {
-    if s.images.get_view(url) is .Some(img) {
-        let n = img.frames.len()
-        if n == 0u64 { return ui.ImageId.none() }
-        if n == 1u64 { return img.frames[0u64] }
-        let total: u64 = 0u64
-        for i in 0..n {
-            let d: u64 = if img.delays[i] < 20u32 { 80u64 } else { img.delays[i].to_u64() }
-            total += d
-        }
-        if total == 0u64 { return img.frames[0u64] }
-        let pos = s.anim_ms % total
-        let acc: u64 = 0u64
-        for i in 0..n {
-            let d: u64 = if img.delays[i] < 20u32 { 80u64 } else { img.delays[i].to_u64() }
-            if pos < acc + d { return img.frames[i] }
-            acc += d
-        }
-        return img.frames[n - 1u64]
-    }
+    if s.images.get_view(url) is .Some(img) { return img.id }
     ui.ImageId.none()
+}
+
+/// Height limit for inline emotes in chat; width follows the image's aspect ratio, like Chatterino.
+const EMOTE_H: f32 = 26.0
+
+fn emote_chat_size(s: AppState, url: str) -> ui.Size {
+    if s.images.get_view(url) is .Some(img) {
+        if img.w > 0u32 && img.h > 0u32 {
+            return ui.Size.new(EMOTE_H * img.w.to_f32() / img.h.to_f32(), EMOTE_H)
+        }
+    }
+    ui.Size.new(EMOTE_H, EMOTE_H)
+}
+
+/// Fit an image inside a max box while preserving its native aspect ratio.
+fn fit_image_box_size(s: AppState, url: str, max_w: f32, max_h: f32) -> ui.Size {
+    if s.images.get_view(url) is .Some(img) {
+        if img.w > 0u32 && img.h > 0u32 {
+            let iw = img.w.to_f32()
+            let ih = img.h.to_f32()
+            let scale = std.num.min<f32>(max_w / iw, max_h / ih)
+            return ui.Size.new(iw * scale, ih * scale)
+        }
+    }
+    let edge = std.num.min<f32>(max_w, max_h)
+    ui.Size.new(edge, edge)
+}
+
+/// Fit an image inside a square slot while preserving its native aspect ratio.
+fn fit_image_size(s: AppState, url: str, slot: f32) -> ui.Size {
+    fit_image_box_size(s, url, slot, slot)
 }
 
 /// Resolve the URL for a word token using the active provider settings and channel/global caches.
 pub fn resolve_emote_url(s: AppState, channel: str, code: str) -> str {
     if s.settings.provider_stv {
-        if s.emotes_channel.get_view(channel) is .Some(ce) {
+        if s.meta.emotes_channel.get_view(channel) is .Some(ce) {
             if ce.stv.get_view(code) is .Some(e) { return e.url.clone() }
         }
     }
     if s.settings.provider_ffz {
-        if s.emotes_channel.get_view(channel) is .Some(ce) {
+        if s.meta.emotes_channel.get_view(channel) is .Some(ce) {
             if ce.ffz.get_view(code) is .Some(e) { return e.url.clone() }
         }
     }
     if s.settings.provider_bttv {
-        if s.emotes_channel.get_view(channel) is .Some(ce) {
+        if s.meta.emotes_channel.get_view(channel) is .Some(ce) {
             if ce.bttv.get_view(code) is .Some(e) { return e.url.clone() }
         }
     }
     if s.settings.provider_stv {
-        if s.emotes_global_stv.get_view(code) is .Some(e) { return e.url.clone() }
+        if s.meta.emotes_global_stv.get_view(code) is .Some(e) { return e.url.clone() }
     }
     if s.settings.provider_ffz {
-        if s.emotes_global_ffz.get_view(code) is .Some(e) { return e.url.clone() }
+        if s.meta.emotes_global_ffz.get_view(code) is .Some(e) { return e.url.clone() }
     }
     if s.settings.provider_bttv {
-        if s.emotes_global_bttv.get_view(code) is .Some(e) { return e.url.clone() }
+        if s.meta.emotes_global_bttv.get_view(code) is .Some(e) { return e.url.clone() }
     }
     ""
 }
 
-fn draw_chat(s: AppState, mut v: ui.View<Msg>, pane: PaneState, active: bool, content_w: f32) {
+/// Provider constant for the resolved third-party emote code, matching resolve_emote_url's order.
+pub fn resolve_emote_provider(s: AppState, channel: str, code: str) -> u8 {
+    if s.settings.provider_stv {
+        if s.meta.emotes_channel.get_view(channel) is .Some(ce) {
+            if ce.stv.get_view(code) is .Some(_) { return PROV_STV }
+        }
+    }
+    if s.settings.provider_ffz {
+        if s.meta.emotes_channel.get_view(channel) is .Some(ce) {
+            if ce.ffz.get_view(code) is .Some(_) { return PROV_FFZ }
+        }
+    }
+    if s.settings.provider_bttv {
+        if s.meta.emotes_channel.get_view(channel) is .Some(ce) {
+            if ce.bttv.get_view(code) is .Some(_) { return PROV_BTTV }
+        }
+    }
+    if s.settings.provider_stv {
+        if s.meta.emotes_global_stv.get_view(code) is .Some(_) { return PROV_STV }
+    }
+    if s.settings.provider_ffz {
+        if s.meta.emotes_global_ffz.get_view(code) is .Some(_) { return PROV_FFZ }
+    }
+    if s.settings.provider_bttv {
+        if s.meta.emotes_global_bttv.get_view(code) is .Some(_) { return PROV_BTTV }
+    }
+    PROV_NONE
+}
+
+fn emote_provider_label(provider: u8) -> str {
+    match provider {
+        PROV_TWITCH => "Twitch",
+        PROV_BTTV => "BetterTTV",
+        PROV_FFZ => "FrankerFaceZ",
+        PROV_STV => "7TV",
+        _ => "Emote",
+    }
+}
+
+/// Height of the soft fades where the chat meets the pane header and composer.
+const CHAT_FADE_H: f32 = 32.0
+/// Height of the darker outer band nearest the header/input.
+const CHAT_FADE_EDGE_H: f32 = 14.0
+/// Opacity at the join between the dark outer band and the long inner fade.
+const CHAT_FADE_MID_ALPHA: f32 = 0.75
+/// Scroll distance over which each edge fade reaches full strength, like list edge fades.
+const CHAT_FADE_RAMP: f32 = 10.0
+/// Solid background tails inside the scroll list at its first and last ends. They give the
+/// resting chat padding at the header/input, then scroll away as history passes under the fades.
+const CHAT_TAIL_TOP: f32 = 6.0
+const CHAT_TAIL_BOTTOM: f32 = 8.5
+const COMPOSER_BAR_H: f32 = 43.5
+const COMPOSER_PAD_TOP: f32 = 0.0
+const COMPOSER_PAD_BOTTOM: f32 = 6.5
+const COMPOSER_EDGE_H: f32 = 37.0
+
+/// Distance from the composer bar's top to the input's top border.
+fn composer_edge_top() -> f32 {
+    COMPOSER_PAD_TOP + (COMPOSER_BAR_H - COMPOSER_PAD_TOP - COMPOSER_PAD_BOTTOM - COMPOSER_EDGE_H) * 0.5
+}
+
+/// Viewport height of a pane's chat list: pane height less its 1 pt rim, 29 pt header,
+/// composer bar, and chat top padding. The chat meets the input border with no gap.
+pub fn pane_chat_view_h(pane_h: f32) -> f32 {
+    let chrome = 1.0 + 29.0 + COMPOSER_BAR_H
+    if pane_h > chrome { pane_h - chrome } else { 0.0 }
+}
+
+/// Strength of a chat edge fade: hidden at its end, then eased in linearly over the first
+/// `CHAT_FADE_RAMP` points hidden under the edge.
+fn chat_edge_fade_alpha(hidden: f32, max_scroll: f32) -> f32 {
+    if !std.f32.is_finite(hidden) || !std.f32.is_finite(max_scroll) || max_scroll <= 0.5 { return 0.0 }
+    if hidden <= 0.0 { 0.0 }
+    else if hidden >= CHAT_FADE_RAMP { 1.0 }
+    else { hidden / CHAT_FADE_RAMP }
+}
+
+fn chat_bottom_fade_alpha(scroll_y: f32, max_scroll: f32) -> f32 {
+    chat_edge_fade_alpha(max_scroll - scroll_y, max_scroll)
+}
+
+fn chat_top_fade_alpha(scroll_y: f32, max_scroll: f32) -> f32 {
+    chat_edge_fade_alpha(scroll_y, max_scroll)
+}
+
+fn draw_chat_scrollbar(mut v: ui.View<Msg>, ti: u64, pi: u64, pane: PaneState, cs: ChannelState) {
+    let (thumb_y, thumb_h) = match chat_scroll_thumb(pane, cs) {
+        .Some(t) => t,
+        .None => return,
+    }
+    let drag_bg = ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.32)
+    let idle_bg = ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.16)
+    let hover_bg = ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.26)
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(if pane.chat_scroll_dragging { drag_bg } else { idle_bg }),
+        hover_bg: .Some(if pane.chat_scroll_dragging { drag_bg } else { hover_bg }),
+        radius: CHAT_SCROLLBAR_W * 0.5,
+    })
+    let track_pad = ui.Insets { left: 0.0, top: thumb_y, right: CHAT_SCROLLBAR_INSET, bottom: 0.0 }
+    v.col("chat_scroll_overlay", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Start }) { mut v =>
+        v.col("chat_scrollbar", ui.Box { w: .Fixed { pt: CHAT_SCROLLBAR_HIT_W }, h: .Fill, align: .End, justify: .Start, pad: track_pad }) { mut v =>
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                let phase = match ev.kind {
+                    .Start => CHAT_SCROLL_DRAG_START,
+                    .Move => CHAT_SCROLL_DRAG_MOVE,
+                    _ => CHAT_SCROLL_DRAG_END,
+                }
+                .Some(Msg.ScrollChatBar { tab: ti, pane: pi, phase, y: ev.y - ev.rect.y })
+            })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: CHAT_SCROLLBAR_W }, h: .Fixed { pt: thumb_h }, style: thumb_st })
+        }
+    }
+}
+
+const CHAT_JUMP_SIZE: f32 = 32.0
+const CHAT_JUMP_GAP: f32 = 10.0
+const CHAT_JUMP_SLIDE: f32 = 10.0
+
+/// Floating return-to-bottom button centred above the composer; it slides up from the bottom
+/// edge and fades in, and slides/fades back out the same way when hidden.
+fn draw_chat_jump_bottom(mut v: ui.View<Msg>, ti: u64, pi: u64, pane: PaneState) {
+    let progress = chat_jump_bottom_progress(pane)
+    if progress <= 0.001f32 { return }
+    let edge_st = v.style(ui.Style {
+        radius: 8.0,
+        pad: ui.Insets.all(0.5),
+        gradient: .Some(hex_edge_grad(hex_edge_top(), hex_edge_bottom())),
+        shadow_blur: 10.0,
+        shadow_dy: 3.0,
+        shadow_alpha: 0.35,
+        opacity: progress,
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(col_surface()),
+        hover_bg: .Some(col_raised()),
+        pressed_bg: .Some(hex_col(0x2c2c2cu32)),
+        radius: 7.5,
+        inherit_hover: true,
+    })
+    let slide = CHAT_JUMP_GAP - (1.0f32 - progress) * CHAT_JUMP_SLIDE
+    let pad = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: slide }
+    v.col("chat_jump_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad }) { mut v =>
+        v.col("chat_jump_bottom", ui.Box { w: .Fixed { pt: CHAT_JUMP_SIZE }, h: .Fixed { pt: CHAT_JUMP_SIZE }, align: .Center, justify: .Center, style: edge_st }) { mut v =>
+            v.on_click(Msg.ScrollChatToBottom { tab: ti, pane: pi })
+            v.col("btn", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: btn_st }) { mut v =>
+                v.icon("ico", "arrow.down", ui.Size.new(13.0, 13.0), icon_spec(col_text()))
+            }
+        }
+    }
+}
+
+fn draw_chat(s: AppState, mut v: ui.View<Msg>, ti: u64, pi: u64, pane: PaneState, active: bool, content_w: f32, mut hover: HoverCard, chat_x: f32, chat_y: f32) {
     let ch = pane.channel
     let has_msgs = if s.channels.get_view(ch) is .Some(cs) { cs.messages.len() > 0u64 } else { false }
     if !has_msgs {
         v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-            let mark_st = v.style(ui.Style {
-                bg: .Some(col_surface()), radius: 8.0,
-                border_w: 0.5, border: .Some(col_border()),
-            })
-            v.col("empty_mark", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
-                v.icon("empty_ico", "number", ui.Size.new(16.0, 16.0), icon_spec(col_accent()))
-            }
-            let head: str = "Waiting for #"
-            head.push(ch.clone())
+            let head: str = "Waiting for "
+            head.push(display_name_for(s, ch.clone()))
             v.text("head", head, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
             let sub = if s.online { "Messages will appear here as they arrive." } else { "Connecting to Twitch chat…" }
             v.text("sub", sub, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
         }
         return
     }
-    let chat_st = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 6.0, right: 6.0, bottom: 4.0 }, clip_children: true })
-    v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 1.0, justify: .End, style: chat_st }) { mut v =>
-        if s.channels.get_view(ch) is .Some(cs) {
-            let n = cs.messages.len()
-            let mut_end = n
-            if pane.paused {
-                let cnt: u64 = 0u64
-                for i in 0..n {
-                    if cs.messages[i].seq <= pane.paused_seq { cnt += 1u64 } else { break }
-                }
-                mut_end = cnt
-            }
-            let max_rows: u64 = 80u64
-            let start = if mut_end > max_rows { mut_end - max_rows } else { 0u64 }
-            for i in start..mut_end {
-                draw_message(s, mut v, ch.clone(), cs.messages[i], active, content_w)
-            }
+    let chat_st = v.style(ui.Style { pad: ui.Insets { left: 4.0, top: 0.0, right: 6.0, bottom: 0.0 }, clip_children: true })
+    let chat_w = if content_w > 2.0 { content_w - 1.0 } else { content_w }
+    let chat_h = pane.chat_view_h
+    let top_fade_alpha = 0.0f32
+    let bottom_fade_alpha = 0.0f32
+    let tail_st = v.style(ui.Style { bg: .Some(col_bg()) })
+    let g_stack = v.open_stack("chat_stack", ui.Box { w: .Fill, h: .Fill })
+    let g_chat = v.open_col("chat", ui.Box { w: .Fill, h: .Fill, gap: 1.0, style: chat_st })
+    if s.channels.get_view(ch) is .Some(cs) {
+        let first = std.num.min<u64>(pane.chat_render_first, cs.messages.len())
+        let limit = std.num.min<u64>(pane.chat_render_end, cs.messages.len())
+        let top_gap = loop (sum: f32 = 0.0, k: u64 = 0u64) {
+            if k >= first { break sum }
+            let h = if k < pane.chat_heights.len() { pane.chat_heights[k] } else { 0.0 }
+            continue(sum + h, k + 1u64)
         }
+        let end_h = loop (sum: f32 = 0.0, k: u64 = 0u64) {
+            if k >= limit { break sum }
+            let h = if k < pane.chat_heights.len() { pane.chat_heights[k] } else { 0.0 }
+            continue(sum + h, k + 1u64)
+        }
+        let bottom_gap = if limit < pane.chat_heights.len() && pane.chat_total_h > end_h { pane.chat_total_h - end_h } else { 0.0 }
+        let scroll_total = pane.chat_total_h + CHAT_TAIL_TOP + CHAT_TAIL_BOTTOM
+        let top_fill = if pane.chat_view_h > scroll_total { pane.chat_view_h - scroll_total } else { 0.0 }
+        let max_scroll = if scroll_total > pane.chat_view_h { scroll_total - pane.chat_view_h } else { 0.0 }
+        let scroll_y = chat_anchor_scroll(pane, cs)
+        top_fade_alpha = chat_top_fade_alpha(scroll_y, max_scroll)
+        bottom_fade_alpha = chat_bottom_fade_alpha(scroll_y, max_scroll)
+        let g_scroll = v.open_scroll("chat_scroll", ui.Box { w: .Fill, h: .Fill })
+        v.spacer("chat_top_fill", .Fill, .Fill)
+        v.rect("chat_tail_top", ui.Box { w: .Fill, h: .Fixed { pt: CHAT_TAIL_TOP }, style: tail_st })
+        v.spacer("chat_gap_top", .Fixed { pt: top_gap }, .Fixed { pt: top_gap })
+        let anchor_row = chat_anchor_row_ix(pane, cs)
+        let i = first
+        let mut_row_top = top_gap
+        while i < limit {
+            let prev_accent = i > 0u64 && cs.messages[i - 1u64].kind == MSG_ACCENT
+            let next_accent = i + 1u64 < cs.messages.len() && cs.messages[i + 1u64].kind == MSG_ACCENT
+            let row_h = if i < pane.chat_heights.len() { pane.chat_heights[i] } else { 0.0 }
+            let row_y = top_fill + CHAT_TAIL_TOP + mut_row_top - scroll_y
+            // Rows above the anchor are off screen and may still have estimated heights. Hold them
+            // to the height the scroll offset assumes, overflowing upward, so they cannot shift
+            // the visible rows for the frame before they are measured.
+            let slot_h: ui.Sizing = if i < anchor_row { .Fixed { pt: row_h } } else { .Hug }
+            let g_slot = v.open_col_at("slot", cs.messages[i].seq, ui.Box { w: .Fill, h: slot_h, justify: .End })
+            draw_message(s, mut v, ch.clone(), cs.messages[i], active, content_w, prev_accent, next_accent, ti, pi, row_y, row_h, chat_w, mut hover)
+            v.end(move g_slot)
+            mut_row_top += row_h
+            i += 1u64
+        }
+        v.spacer("chat_gap_bottom", .Fixed { pt: bottom_gap }, .Fixed { pt: bottom_gap })
+        v.rect("chat_tail_bottom", ui.Box { w: .Fill, h: .Fixed { pt: CHAT_TAIL_BOTTOM }, style: tail_st })
+        v.end(move g_scroll)
     }
+    v.end(move g_chat)
+    let bg = col_bg()
+    let fade_mid = bg.with_alpha(CHAT_FADE_MID_ALPHA)
+    let inner_h = CHAT_FADE_H - CHAT_FADE_EDGE_H
+    let top_edge_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: bg, to: fade_mid, vertical: true }),
+        opacity: top_fade_alpha,
+    })
+    let top_inner_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: fade_mid, to: bg.with_alpha(0.0), vertical: true }),
+        opacity: top_fade_alpha,
+    })
+    // The chat clips right at the header rule, so the top fade runs all the way up with no
+    // solid band in between. Its outer band stays darker, then eases out to transparent.
+    v.col("chat_top_fade", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        v.rect("edge", ui.Box { w: .Fill, h: .Fixed { pt: CHAT_FADE_EDGE_H }, style: top_edge_st })
+        v.rect("inner", ui.Box { w: .Fill, h: .Fixed { pt: inner_h }, style: top_inner_st })
+    }
+    let bottom_inner_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: bg.with_alpha(0.0), to: fade_mid, vertical: true }),
+        opacity: bottom_fade_alpha,
+    })
+    let bottom_edge_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: fade_mid, to: bg, vertical: true }),
+        opacity: bottom_fade_alpha,
+    })
+    // The chat clips right at the input border, so this fade runs all the way down with no
+    // solid tail in between. Its last band darkens to the pane background.
+    v.col("chat_bottom_fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.decorative()
+        v.rect("inner", ui.Box { w: .Fill, h: .Fixed { pt: inner_h }, style: bottom_inner_st })
+        v.rect("edge", ui.Box { w: .Fill, h: .Fixed { pt: CHAT_FADE_EDGE_H }, style: bottom_edge_st })
+    }
+    if s.channels.get_view(ch) is .Some(cs) {
+        draw_chat_jump_bottom(mut v, ti, pi, pane)
+        draw_chat_scrollbar(mut v, ti, pi, pane, cs)
+    }
+    if hover.kind != HOVER_NONE && hover.tab == ti && hover.pane == pi {
+        hover.origin_x = chat_x
+        hover.origin_y = chat_y
+        hover.chat_w = chat_w
+        hover.chat_h = chat_h
+    }
+    v.end(move g_stack)
 }
 
 struct Piece {
@@ -443,6 +1116,11 @@ struct Piece {
     color: u32
     tone: u8
     width: f32
+    provider: u8 = 0u8
+    badge_name: str = ""
+    badge_version: str = ""
+    login: str = ""
+    glue: bool = false
 }
 
 struct Seg {
@@ -452,6 +1130,56 @@ struct Seg {
     color: u32
     tone: u8
     width: f32
+    provider: u8 = 0u8
+    badge_name: str = ""
+    badge_version: str = ""
+    login: str = ""
+    glue: bool = false
+}
+
+const PROV_NONE: u8 = 255u8
+
+fn mention_login_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// Splits a whitespace-delimited word into plain text and @mention runs. Mentions take the
+/// mentioned user's chat colour when known, else grey. `glue` keeps punctuation flush.
+fn push_word_pieces(mut v: ui.View<Msg>, s: AppState, mut out: Vec<Piece>, word: str, bf: ui.Font, base_color: u32) {
+    let cursor = 0u64
+    let i = 0u64
+    let first = true
+    while i < word.len() {
+        let b = word.byte(i)
+        let boundary = i == 0u64 || !mention_login_byte(word.byte(i - 1u64))
+        if b == '@' && boundary {
+            let j = i + 1u64
+            while j < word.len() && j - (i + 1u64) < 30u64 && mention_login_byte(word.byte(j)) { j += 1u64 }
+            if j > i + 1u64 {
+                if i > cursor {
+                    let frag = word[cursor..i].clone()
+                    let fw = v.measure_text(frag.clone(), bf)
+                    out.push(Piece { kind: 0u8, text: frag, url: "", color: base_color, tone: 0u8, width: fw, glue: !first })
+                    first = false
+                }
+                let mtext = word[i..j].clone()
+                let login = std.text.ascii_lower_str(word[i + 1u64..j].clone())
+                let mcolor = user_chat_color(s, login) ?? MUTED_RGB
+                let mw = v.measure_text(mtext.clone(), bf)
+                out.push(Piece { kind: 7u8, text: mtext, url: "", color: mcolor, tone: 0u8, width: mw, login: login.clone(), glue: !first })
+                first = false
+                cursor = j
+                i = j
+                continue
+            }
+        }
+        i += 1u64
+    }
+    if cursor < word.len {
+        let frag = word[cursor..word.len].clone()
+        let fw = v.measure_text(frag.clone(), bf)
+        out.push(Piece { kind: 0u8, text: frag, url: "", color: base_color, tone: 0u8, width: fw, glue: !first })
+    }
 }
 
 fn words_after(tokens: Vec<Token>, prefix_len: u64) -> str {
@@ -463,76 +1191,163 @@ fn words_after(tokens: Vec<Token>, prefix_len: u64) -> str {
     out
 }
 
-fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage, active: bool, content_w: f32) {
+fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage, active: bool, content_w: f32, group_prev: bool, group_next: bool, ti: u64, pi: u64, row_y: f32, row_h: f32, chat_w: f32, mut hover: HoverCard) {
     let ix = msg.seq
     if msg.kind == MSG_SYSTEM || msg.kind == MSG_ACCENT {
-        draw_system_message(s, mut v, msg, ix, content_w)
+        draw_system_message(s, mut v, msg, ix, content_w, group_prev, group_next)
         return
     }
+    let tokens = tokenize_message(msg.text.clone(), msg.emotes.clone())
     let pt = s.settings.font_pt.to_f32()
-    let bf = ui.Font.sized(pt, ui.FACE_REGULAR)
+    let bf = ui.Font.sized(pt, ui.FACE_MEDIUM)
     let af = ui.Font.sized(pt, ui.FACE_SEMIBOLD)
-    let badge_f = ui.Font.sized(8.5, ui.FACE_BOLD)
-    let author_rgb = if msg.color != 0u32 { msg.color } else { fallback_color(msg.author.clone()) }
+    let raw_author_rgb = if msg.color != 0u32 { msg.color } else { fallback_color(msg.author.clone()) }
+    let author_rgb = readable_name_color(raw_author_rgb)
     let is_action = msg.kind == MSG_ACTION
 
-    // Build pieces.
+    // Build pieces. Kind 5 is a hard line break from an explicit newline in the message body.
     let pieces: Vec<Piece> = []
     for bi in 0..msg.badges.len() {
-        let label = badge_label(msg.badges[bi].name.clone())
-        if label.len == 0u64 { continue }
-        let bw = v.measure_text(label.clone(), badge_f) + 10.0
-        pieces.push(Piece { kind: 2u8, text: label, url: "", color: 0u32, tone: badge_tone(msg.badges[bi].name.clone()), width: bw })
+        let url = resolve_badge_url(s, channel.clone(), msg.badges[bi].name.clone(), msg.badges[bi].version.clone())
+        if url.len == 0u64 || s.failed_images.contains(url.clone()) { continue }
+        pieces.push(Piece { kind: 2u8, text: "", url, color: 0u32, tone: 0u8, width: 18.0, badge_name: msg.badges[bi].name.clone(), badge_version: msg.badges[bi].version.clone() })
     }
     let aname = msg.display.clone()
     let aw = v.measure_text(aname.clone(), af)
-    pieces.push(Piece { kind: 1u8, text: aname, url: "", color: author_rgb, tone: 0u8, width: aw })
+    pieces.push(Piece { kind: 1u8, text: aname, url: "", color: author_rgb, tone: 0u8, width: aw, login: msg.author.clone() })
     if !is_action {
         let colon = ":"
         let cw = v.measure_text(colon, af)
         pieces.push(Piece { kind: 4u8, text: colon, url: "", color: MUTED_RGB, tone: 0u8, width: cw })
     }
-    let tokens = tokenize_message(msg.text.clone(), msg.emotes.clone())
     for tok in tokens {
-        if tok.kind == TOK_TWITCH_EMOTE {
+        if tok.kind == TOK_NEWLINE {
+            pieces.push(Piece { kind: 5u8, text: "", url: "", color: 0u32, tone: 0u8, width: 0.0 })
+        } else if tok.kind == TOK_LINK {
+            let w = v.measure_text(tok.text.clone(), bf)
+            pieces.push(Piece { kind: 6u8, text: tok.text.clone(), url: tok.url.clone(), color: LINK_RGB, tone: 0u8, width: w })
+        } else if tok.kind == TOK_TWITCH_EMOTE {
             let url = twitch_emote_url(tok.id.clone())
-            if s.settings.provider_twitch && s.images.contains(url.clone()) {
-                pieces.push(Piece { kind: 3u8, text: tok.text.clone(), url: url.clone(), color: 0u32, tone: 0u8, width: 26.0 })
+            if s.settings.provider_twitch && !s.failed_images.contains(url.clone()) {
+                pieces.push(Piece { kind: 3u8, text: tok.text.clone(), url: url.clone(), color: 0u32, tone: 0u8, width: emote_chat_size(s, url.clone()).w, provider: PROV_TWITCH })
             } else {
                 let w = v.measure_text(tok.text.clone(), bf)
                 pieces.push(Piece { kind: 0u8, text: tok.text.clone(), url: "", color: if is_action { author_rgb } else { TEXT_RGB }, tone: 0u8, width: w })
             }
         } else {
             let url = resolve_emote_url(s, channel.clone(), tok.text.clone())
-            if url.len > 0u64 && s.images.contains(url.clone()) {
-                pieces.push(Piece { kind: 3u8, text: tok.text.clone(), url: url.clone(), color: 0u32, tone: 0u8, width: 26.0 })
+            if url.len > 0u64 && !s.failed_images.contains(url.clone()) {
+                let prov = resolve_emote_provider(s, channel.clone(), tok.text.clone())
+                pieces.push(Piece { kind: 3u8, text: tok.text.clone(), url: url.clone(), color: 0u32, tone: 0u8, width: emote_chat_size(s, url.clone()).w, provider: prov })
             } else {
-                let w = v.measure_text(tok.text.clone(), bf)
-                pieces.push(Piece { kind: 0u8, text: tok.text.clone(), url: "", color: if is_action { author_rgb } else { TEXT_RGB }, tone: 0u8, width: w })
+                let base = if is_action { author_rgb } else { TEXT_RGB }
+                push_word_pieces(mut v, s, mut pieces, tok.text.clone(), bf, base)
             }
         }
     }
-    let avail = if content_w - 60.0 > 80.0 { content_w - 60.0 } else { 80.0 }
+    let ts_w = if s.settings.timestamps { chat_timestamp_w(s.settings.font_pt) } else { 37.5f32 }
+    let avail = if content_w - ts_w - 22.5f32 > 80.0 { content_w - ts_w - 22.5f32 } else { 80.0 }
     let space_w = v.measure_text(" ", bf)
     let cur: Vec<Seg> = []
     let cur_w: f32 = 0.0
     let lines: Vec<Vec<Seg>> = []
     for p in pieces {
-        if p.kind == 0u8 {
-            let merge = cur.len() > 0u64 && cur[cur.len() - 1u64].kind == 0u8
-            if merge {
-                let add = space_w + p.width
-                if cur_w + add > avail && cur.len() > 0u64 {
+        if p.kind == 5u8 {
+            let old = std.mem.replace(mut cur, Vec.new<Seg>())
+            lines.push(move old)
+            cur_w = 0.0
+        } else if p.kind == 0u8 {
+            if p.width > avail {
+                // A single word wider than the available line breaks between characters.
+                if cur.len() > 0u64 {
                     let old = std.mem.replace(mut cur, Vec.new<Seg>())
                     lines.push(move old)
-                    cur_w = p.width
-                    cur.push(Seg { kind: 0u8, text: p.text.clone(), url: "", color: p.color, tone: 0u8, width: p.width })
+                    cur_w = 0.0
+                }
+                let rest = p.text.clone()
+                while rest.len > 0u64 {
+                    let cut = 0u64
+                    let probe = 1u64
+                    while probe <= rest.len {
+                        if rest.is_char_boundary(probe) {
+                            let w = v.measure_text(rest[0u64..probe].clone(), bf)
+                            if w <= avail || cut == 0u64 { cut = probe } else { break }
+                        }
+                        probe += 1u64
+                    }
+                    if cut == 0u64 { cut = rest.len }
+                    let chunk = rest[0u64..cut].clone()
+                    let cw = v.measure_text(chunk.clone(), bf)
+                    cur.push(Seg { kind: 0u8, text: chunk, url: "", color: p.color, tone: 0u8, width: cw })
+                    cur_w = cw
+                    if cut < rest.len {
+                        let old = std.mem.replace(mut cur, Vec.new<Seg>())
+                        lines.push(move old)
+                        cur_w = 0.0
+                    }
+                    rest = rest[cut..rest.len].clone()
+                }
+            } else {
+                let merge = cur.len() > 0u64 && cur[cur.len() - 1u64].kind == 0u8 && cur[cur.len() - 1u64].color == p.color
+                if merge {
+                    let sep = if p.glue { 0.0 } else { space_w }
+                    let add = sep + p.width
+                    if cur_w + add > avail {
+                        let old = std.mem.replace(mut cur, Vec.new<Seg>())
+                        lines.push(move old)
+                        cur_w = p.width
+                        cur.push(Seg { kind: 0u8, text: p.text.clone(), url: "", color: p.color, tone: 0u8, width: p.width, glue: p.glue })
+                    } else {
+                        let last = cur.len() - 1u64
+                        if !p.glue { cur[last].text.push(" ") }
+                        cur[last].text.push(p.text.clone())
+                        cur[last].width = cur[last].width + add
+                        cur_w += add
+                    }
                 } else {
-                    let last = cur.len() - 1u64
-                    cur[last].text.push(" ")
-                    cur[last].text.push(p.text.clone())
-                    cur[last].width = cur[last].width + add
-                    cur_w += add
+                    let gap: f32 = if cur.len() > 0u64 && !p.glue { 2.0 } else { 0.0 }
+                    if cur_w + gap + p.width > avail && cur.len() > 0u64 {
+                        let old = std.mem.replace(mut cur, Vec.new<Seg>())
+                        lines.push(move old)
+                        cur_w = p.width
+                        cur.push(Seg { kind: 0u8, text: p.text.clone(), url: "", color: p.color, tone: 0u8, width: p.width, glue: p.glue })
+                    } else {
+                        cur.push(Seg { kind: 0u8, text: p.text.clone(), url: "", color: p.color, tone: 0u8, width: p.width, glue: p.glue })
+                        cur_w += gap + p.width
+                    }
+                }
+            }
+        } else if p.kind == 6u8 {
+            if p.width > avail {
+                // A link wider than the available line wraps by character, keeping its href
+                // on every chunk so each line remains clickable.
+                if cur.len() > 0u64 {
+                    let old = std.mem.replace(mut cur, Vec.new<Seg>())
+                    lines.push(move old)
+                    cur_w = 0.0
+                }
+                let rest = p.text.clone()
+                while rest.len > 0u64 {
+                    let cut = 0u64
+                    let probe = 1u64
+                    while probe <= rest.len {
+                        if rest.is_char_boundary(probe) {
+                            let w = v.measure_text(rest[0u64..probe].clone(), bf)
+                            if w <= avail || cut == 0u64 { cut = probe } else { break }
+                        }
+                        probe += 1u64
+                    }
+                    if cut == 0u64 { cut = rest.len }
+                    let chunk = rest[0u64..cut].clone()
+                    let cw = v.measure_text(chunk.clone(), bf)
+                    cur.push(Seg { kind: 6u8, text: chunk, url: p.url.clone(), color: p.color, tone: 0u8, width: cw })
+                    cur_w = cw
+                    if cut < rest.len {
+                        let old = std.mem.replace(mut cur, Vec.new<Seg>())
+                        lines.push(move old)
+                        cur_w = 0.0
+                    }
+                    rest = rest[cut..rest.len].clone()
                 }
             } else {
                 let gap: f32 = if cur.len() > 0u64 { 2.0 } else { 0.0 }
@@ -540,21 +1355,21 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
                     let old = std.mem.replace(mut cur, Vec.new<Seg>())
                     lines.push(move old)
                     cur_w = p.width
-                    cur.push(Seg { kind: 0u8, text: p.text.clone(), url: "", color: p.color, tone: 0u8, width: p.width })
+                    cur.push(Seg { kind: 6u8, text: p.text.clone(), url: p.url.clone(), color: p.color, tone: 0u8, width: p.width })
                 } else {
-                    cur.push(Seg { kind: 0u8, text: p.text.clone(), url: "", color: p.color, tone: 0u8, width: p.width })
+                    cur.push(Seg { kind: 6u8, text: p.text.clone(), url: p.url.clone(), color: p.color, tone: 0u8, width: p.width })
                     cur_w += gap + p.width
                 }
             }
         } else {
-            let mut_gap: f32 = if cur.len() > 0u64 { 2.0 } else { 0.0 }
+            let mut_gap: f32 = if cur.len() > 0u64 && !p.glue { 2.0 } else { 0.0 }
             if cur_w + mut_gap + p.width > avail && cur.len() > 0u64 {
                 let old = std.mem.replace(mut cur, Vec.new<Seg>())
                 lines.push(move old)
                 cur_w = p.width
-                cur.push(Seg { kind: p.kind, text: p.text.clone(), url: p.url.clone(), color: p.color, tone: p.tone, width: p.width })
+                cur.push(Seg { kind: p.kind, text: p.text.clone(), url: p.url.clone(), color: p.color, tone: p.tone, width: p.width, provider: p.provider, badge_name: p.badge_name.clone(), badge_version: p.badge_version.clone(), login: p.login.clone(), glue: p.glue })
             } else {
-                cur.push(Seg { kind: p.kind, text: p.text.clone(), url: p.url.clone(), color: p.color, tone: p.tone, width: p.width })
+                cur.push(Seg { kind: p.kind, text: p.text.clone(), url: p.url.clone(), color: p.color, tone: p.tone, width: p.width, provider: p.provider, badge_name: p.badge_name.clone(), badge_version: p.badge_version.clone(), login: p.login.clone(), glue: p.glue })
                 cur_w += mut_gap + p.width
             }
         }
@@ -564,81 +1379,640 @@ fn draw_message(s: AppState, mut v: ui.View<Msg>, channel: str, msg: ChatMessage
         lines.push(move old)
     }
 
-    // Row background for highlights / mentions.
-    let row_bg = if msg.highlight {
+    // Row background for highlights / mentions, plus the brief reveal flash. The flash eases
+    // smoothly all the way down to the row's resting background instead of stopping abruptly.
+    let flashing = s.flash_ticks > 0u64 && s.flash_channel == channel && s.flash_seq == ix
+    let highlight_bg = if msg.highlight {
         ui.Color.over_srgb(col_bg(), col_accent(), if msg.mention { 0.13 } else { 0.07 })
+    } else {
+        col_bg()
+    }
+    let row_bg = if flashing {
+        let k = s.flash_ticks.to_f32() / REVEAL_FLASH_TICKS.to_f32()
+        let flash = k * k * (3.0f32 - 2.0f32 * k)
+        ui.Color.over_srgb(highlight_bg, col_info(), 0.42f32 * flash)
+    } else if msg.highlight {
+        highlight_bg
     } else {
         ui.Color.clear()
     }
-    let hover_bg = if msg.highlight {
+    let hover_bg = if flashing || msg.highlight {
         row_bg
     } else {
         ui.Color.over_srgb(col_bg(), col_text(), 0.04)
     }
-    let row_st = v.style(ui.Style { bg: .Some(row_bg), hover_bg: .Some(hover_bg), radius: 5.0, pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 2.0 } })
-    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: row_st }) { mut v =>
-        v.row("msg", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
-            if s.settings.timestamps {
-                let ts_st = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
-                v.col("ts", ui.Box { w: .Fixed { pt: 30.0 }, h: .Hug, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 2.5) }) }) { mut v =>
-                    v.text("t", msg.time.clone(), ts_st)
-                }
-            }
-            v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                for li in 0..lines.len() {
-                    v.row_ix(li, ui.Box { w: .Fill, h: .Hug, gap: 2.5, align: .Center }) { mut v =>
-                        let line = lines[li]
-                        for si in 0..line.len() {
-                            let seg = line[si]
-                            draw_seg(s, mut v, si, seg, bf, af, badge_f)
-                        }
-                    }
+    let row_id = v.id_at("row", ix)
+    let row_hovered = v.hover_within(row_id)
+    let row_fill = if row_hovered { hover_bg } else { row_bg }
+    let row_st = v.style(ui.Style { bg: .Some(row_fill), radius: 5.0, pad: ui.Insets { left: 4.0, top: 3.0, right: 6.0, bottom: 3.0 } })
+    let line_h = std.num.max<f32>(std.f32.ceil(pt * 1.32), 18.0)
+    let _ = chat_w
+    let reply_parent_rgb = if msg.reply is .Some(rep0) {
+        if rep0.parent_login.len > 0u64 { user_chat_color(s, rep0.parent_login.clone()) ?? MUTED_RGB } else { MUTED_RGB }
+    } else { MUTED_RGB }
+    let g_row = v.open_col_at("row", ix, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: row_st })
+    v.on_click(.SelectPane { tab: ti, pane: pi })
+    if msg.reply is .Some(rep) {
+        let parent_display = if rep.parent_display.len > 0u64 { rep.parent_display.clone() } else { rep.parent_login.clone() }
+        let parent_seq: Option<u64> = .None
+        if rep.parent_id.len > 0u64 {
+            if s.channels.get_view(channel.clone()) is .Some(cs) {
+                for i in 0..cs.messages.len() {
+                    if cs.messages[i].id == rep.parent_id { parent_seq = .Some(cs.messages[i].seq); break }
                 }
             }
         }
-    }
-}
-
-fn draw_seg(s: AppState, mut v: ui.View<Msg>, si: u64, seg: Seg, bf: ui.Font, af: ui.Font, badge_f: ui.Font) {
-    if seg.kind == 3u8 {
-        let img = emote_frame_id(s, seg.url.clone())
-        let e_st = v.style(ui.Style { pad: ui.Insets.xy(1.0, 1.0) })
-        v.col_ix(si, ui.Box { w: .Hug, h: .Hug, style: e_st }, |mut v| {
-            if img.is_none() {
-                v.text("fb", seg.text.clone(), v.style(ui.Style { font: bf, color: .Some(col_muted()) }))
-            } else {
-                v.image("img", ui.Size.new(26.0, 26.0), img)
+        let head_hover = if parent_seq is .Some(_) { ui.Color.over_srgb(col_bg(), col_text(), 0.045) } else { ui.Color.clear() }
+        let head_pad_l = 1.0f32
+        let head_gap = 2.0f32
+        let icon_w = 10.0f32
+        let head_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(head_hover), radius: 4.0,
+            pad: ui.Insets { left: head_pad_l, top: 0.0, right: 4.0, bottom: 0.0 },
+        })
+        let (rail_cx, canvas_w) = if s.settings.timestamps {
+            let ts_font = ui.Font.sized(chat_timestamp_pt(s.settings.font_pt), ui.FACE_MEDIUM)
+            let first_w = v.measure_text("0".clone(), ts_font)
+            let cx = std.num.max<f32>(0.5f32, first_w * 0.5f32 - head_pad_l)
+            // Tuck the reply icon inside the timestamp column so @name aligns with the message author.
+            let ts_w = chat_timestamp_w(s.settings.font_pt)
+            let w = std.num.max<f32>(cx + 4.0f32, ts_w - head_pad_l - icon_w - head_gap * 2.0f32)
+            (cx, w)
+        } else { (2.0f32, 12.0f32) }
+        let head_text_w = std.num.max<f32>(40.0f32, content_w - 20.0f32 - 5.0f32 - canvas_w - icon_w - head_gap * 3.0f32 - 6.0f32)
+        let dim_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        let name_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        let name_label: str = if parent_display.len > 0u64 {
+            let n = "@"
+            n.push(parent_display.clone())
+            fit_label(mut v, n, name_font, std.num.max<f32>(16.0f32, head_text_w - 4.0f32))
+        } else { "".clone() }
+        let name_w = if name_label.len > 0u64 { v.measure_text(name_label.clone(), name_font) } else { 0.0f32 }
+        let body_raw: str = if rep.parent_text.len > 0u64 {
+            let b: str = ": "
+            b.push(rep.parent_text.clone())
+            b
+        } else { "".clone() }
+        let body_avail = head_text_w - name_w - 4.0f32
+        let body = if body_raw.len > 0u64 && body_avail > 16.0f32 { fit_label(mut v, body_raw, dim_font, body_avail) } else { "".clone() }
+        let head_id = row_id.child("reply_head")
+        let head_hot = parent_seq is .Some(_) && v.hover_within(head_id)
+        let lead_color = if head_hot { ui.Color.over_srgb(col_muted(), col_text(), 0.40) } else { col_muted() }
+        let name_base = ui.Color.from_rgb(reply_parent_rgb, 1.0)
+        let name_color = if head_hot { ui.Color.over_srgb(name_base, col_text(), 0.40) } else { name_base }
+        let name_st = v.style(ui.Style { font: name_font, color: .Some(name_color) })
+        let body_st = v.style(ui.Style { font: dim_font, color: .Some(lead_color) })
+        let g_head = v.open_row("reply_head", ui.Box { w: .Fill, h: .Hug, gap: head_gap, align: .Center, style: head_st })
+        if parent_seq is .Some(seq) { v.on_click(.RevealMessage { tab: ti, pane: pi, seq }) }
+        let rail_ink = col_dim()
+        v.canvas("reply_rail", ui.Size.new(canvas_w, 15.0f32), |mut c, _t| {
+            let rs = ui.canvas.StrokeStyle { width: 1.5f32, ink: rail_ink, caps: ui.CAP_ROUND }
+            let hy = 7.5f32
+            let rr = 4.0f32
+            let dip = 13.5f32
+            c.line(ui.canvas.Pt.new(rail_cx, dip), ui.canvas.Pt.new(rail_cx, hy + rr), rs)
+            c.quad_bezier(ui.canvas.Pt.new(rail_cx, hy + rr), ui.canvas.Pt.new(rail_cx, hy), ui.canvas.Pt.new(rail_cx + rr, hy), rs)
+            if canvas_w > rail_cx + rr {
+                c.line(ui.canvas.Pt.new(rail_cx + rr, hy), ui.canvas.Pt.new(canvas_w, hy), rs)
             }
         })
+        v.icon("reply_ic", "arrowshape.turn.up.left.fill", ui.Size.new(icon_w, icon_w), icon_spec(lead_color))
+        if name_label.len > 0u64 { v.text("name", name_label, name_st) }
+        if body.len > 0u64 { v.text("body", body, body_st) }
+        v.end(move g_head)
+    }
+    for li in 0..lines.len() {
+        let g_line = v.open_row_ix(li, ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center })
+        if s.settings.timestamps {
+            let ts_w2 = chat_timestamp_w(s.settings.font_pt)
+            if li == 0u64 {
+                let ts_st = v.style(ui.Style { font: ui.Font.sized(chat_timestamp_pt(s.settings.font_pt), ui.FACE_MEDIUM), color: .Some(col_dim()) })
+                v.col("ts", ui.Box { w: .Fixed { pt: ts_w2 }, h: .Hug }, |mut v| {
+                    v.text("t", msg.time.clone(), ts_st)
+                })
+            } else {
+                let gap_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+                v.rect("ts_gap", ui.Box { w: .Fixed { pt: ts_w2 }, h: .Fixed { pt: 1.0 }, style: gap_st })
+            }
+        }
+        let line = lines[li]
+        if line.len() == 0u64 {
+            v.spacer("blank", .Fill, .Fixed { pt: line_h })
+        } else {
+            let mut_x = if s.settings.timestamps { chat_timestamp_w(s.settings.font_pt) } else { 0.0 }
+            for si in 0..line.len() {
+                let seg = line[si]
+                // Segments are laid out with no row gap so the colon can sit flush
+                // against the sender name; add a small gap between the other segments.
+                if si > 0u64 && seg.kind != 4u8 && !seg.glue {
+                    let gg = v.open_col_at("seg_gap", si, ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 1.0 } })
+                    v.end(move gg)
+                }
+                let seg_w = if seg.kind == 3u8 { seg.width + 2.0 } else if seg.kind == 2u8 { 18.0 } else { seg.width + 0.5 }
+                let next_is_colon = si + 1u64 < line.len() && line[si + 1u64].kind == 4u8
+                let next_glue = si + 1u64 < line.len() && line[si + 1u64].glue
+                let gap_after = if next_is_colon || next_glue { 0.0 } else { 2.5 }
+                draw_seg(s, mut v, channel, ti, pi, ix, li, si, seg, bf, af, 8.0 + mut_x, row_y, row_h, mut hover)
+                mut_x += seg_w + gap_after
+            }
+        }
+        v.end(move g_line)
+    }
+    v.end(move g_row)
+}
+fn hover_key(channel: str, ti: u64, pi: u64, seq: u64, line: u64, si: u64, kind: u8) -> str {
+    let k = channel.clone()
+    k.push(":")
+    k.push(std.text.show(ti))
+    k.push(":")
+    k.push(std.text.show(pi))
+    k.push(":")
+    k.push(std.text.show(seq))
+    k.push(":")
+    k.push(std.text.show(line))
+    k.push(":")
+    k.push(std.text.show(si))
+    k.push(":")
+    k.push(std.text.show(kind))
+    k
+}
+
+fn draw_seg(s: AppState, mut v: ui.View<Msg>, channel: str, ti: u64, pi: u64, seq: u64, line: u64, si: u64, seg: Seg, bf: ui.Font, af: ui.Font, seg_x: f32, row_y: f32, row_h: f32, mut hover: HoverCard) {
+    let seg_id = v.id_at("seg", si)
+    let hoverable = seg.kind == 1u8 || seg.kind == 2u8 || seg.kind == 3u8 || seg.kind == 6u8 || seg.kind == 7u8
+    let is_hot = hoverable && v.is_hovered(seg_id)
+    if seg.kind == 3u8 {
+        let img = emote_frame_id(s, seg.url.clone())
+        let e_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.06)),
+            radius: 5.0,
+            pad: ui.Insets.xy(1.0, 1.0),
+        })
+        let g = v.open_col_at("seg", si, ui.Box { w: .Fixed { pt: seg.width + 2.0 }, h: .Hug, align: .Center, style: e_st })
+        v.on_click(.SelectPane { tab: ti, pane: pi })
+        if img.is_none() {
+            let ph = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(col_bg(), col_text(), 0.08)), radius: 4.0 })
+            v.col_ix(0u64, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: ph }, |mut v| {})
+        } else {
+            v.image("img", emote_chat_size(s, seg.url.clone()), img)
+        }
+        v.end(move g)
+        if is_hot {
+            hover.kind = HOVER_EMOTE
+            hover.key = hover_key(channel, ti, pi, seq, line, si, HOVER_EMOTE)
+            hover.tab = ti
+            hover.pane = pi
+            hover.title = seg.text.clone()
+            let sub: str = emote_provider_label(seg.provider)
+            sub.push(" emote")
+            hover.subtitle = sub
+            hover.url = seg.url.clone()
+            hover.x = seg_x
+            hover.y = row_y
+            hover.row_h = row_h
+        }
     } else if seg.kind == 2u8 {
-        let fg = tone_color(seg.tone)
-        let bg = ui.Color.over_srgb(col_surface(), fg, 0.16)
-        let bc = ui.Color.over_srgb(col_bg(), fg, 0.22)
-        let b_st = v.style(ui.Style { bg: .Some(bg), radius: 3.0, border_w: 0.5, border: .Some(bc), pad: ui.Insets.xy(4.0, 1.0) })
-        let t_st = v.style(ui.Style { font: badge_f, color: .Some(fg) })
-        v.col_ix(si, ui.Box { w: .Hug, h: .Hug, style: b_st, align: .Center, justify: .Center }, |mut v| {
-            v.text("t", seg.text.clone(), t_st)
+        let img = emote_frame_id(s, seg.url.clone())
+        let b_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.07)),
+            radius: 4.0,
+        })
+        let g = v.open_col_at("seg", si, ui.Box { w: .Fixed { pt: 18.0 }, h: .Hug, align: .Center, style: b_st })
+        v.on_click(.SelectPane { tab: ti, pane: pi })
+        if img.is_none() {
+            let ph = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(col_bg(), col_text(), 0.08)), radius: 3.0 })
+            v.col_ix(0u64, ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: ph }, |mut v| {})
+        } else {
+            v.image("img", fit_image_size(s, seg.url.clone(), 18.0), img)
+        }
+        v.end(move g)
+        if is_hot {
+            let (btitle, _bdesc) = resolve_badge_title(s, channel, seg.badge_name, seg.badge_version)
+            hover.kind = HOVER_BADGE
+            hover.key = hover_key(channel, ti, pi, seq, line, si, HOVER_BADGE)
+            hover.tab = ti
+            hover.pane = pi
+            hover.title = if btitle.len > 0u64 { btitle } else { seg.badge_name.clone() }
+            hover.subtitle = ""
+            hover.url = seg.url.clone()
+            hover.x = seg_x
+            hover.y = row_y
+            hover.row_h = row_h
+        }
+    } else {
+        let font = if seg.kind == 0u8 || seg.kind == 6u8 || seg.kind == 7u8 { bf } else { af }
+        let base_c = if seg.kind == 4u8 { col_muted() } else { ui.Color.from_rgb(seg.color, 1.0) }
+        let c = if is_hot && seg.kind == 6u8 {
+            ui.Color.over_srgb(base_c, col_text(), 0.35)
+        } else if is_hot && seg.kind == 1u8 {
+            ui.Color.over_srgb(base_c, col_text(), 0.30)
+        } else if is_hot && seg.kind == 7u8 {
+            ui.Color.over_srgb(base_c, col_text(), 0.28)
+        } else {
+            base_c
+        }
+        let t_st = v.style(ui.Style { font, color: .Some(c) })
+        let seg_st = if seg.kind == 1u8 || seg.kind == 7u8 {
+            v.style(ui.Style {
+                bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.045)),
+                radius: 4.0,
+            })
+        } else if seg.kind == 6u8 {
+            v.style(ui.Style {
+                bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(col_info().with_alpha(0.12)),
+                pressed_bg: .Some(col_info().with_alpha(0.18)),
+                radius: 3.0,
+            })
+        } else {
+            v.style(ui.Style {})
+        }
+        let g = v.open_col_at("seg", si, ui.Box { w: .Fixed { pt: seg.width + 0.5 }, h: .Hug, style: seg_st })
+        if seg.kind == 1u8 || seg.kind == 7u8 {
+            v.on_click(.OpenUser { login: seg.login.clone(), channel: channel.clone() })
+        } else if seg.kind == 6u8 {
+            v.on_click(.OpenLink { url: seg.url.clone() })
+        }
+        v.text("t", seg.text.clone(), t_st)
+        v.end(move g)
+        if is_hot && (seg.kind == 6u8 || seg.kind == 7u8 || seg.kind == 1u8) {
+            hover.pointer = true
+        }
+
+    }
+}
+
+fn draw_hover_overlay(s: AppState, mut v: ui.View<Msg>, cur: HoverCard) {
+    let phase = s.hover_tip.phase
+    let visible = phase == HOVER_TIP_SHOWN || phase == HOVER_TIP_HOLD || phase == HOVER_TIP_OUT
+    let has_cur = cur.kind != HOVER_NONE
+    let show_cur = has_cur && (visible || cur.key != s.hover_tip.card.key)
+    let hov = if show_cur { cur } else { s.hover_tip.card }
+    let exiting = phase == HOVER_TIP_OUT && !has_cur
+    draw_hover_card(s, mut v, hov, visible, exiting)
+}
+
+/// Max preview edges for emotes in chat hover cards.
+const HOVER_EMOTE_MAX_W: f32 = 168.0
+const HOVER_EMOTE_MAX_H: f32 = 88.0
+/// Offset of the `main` stack inside the desktop window's content view (8 pt body pad, 36 pt topbar).
+pub const MAIN_STACK_X: f32 = 8.0
+pub const MAIN_STACK_Y: f32 = 36.0
+/// Transparent margin around the card inside the dedicated tooltip window so the 18 pt drop shadow
+/// and 6 pt slide animation never clip at the panel edge.
+pub const TOOLTIP_PAD_X: f32 = 24.0
+pub const TOOLTIP_PAD_TOP: f32 = 20.0
+pub const TOOLTIP_PAD_BOT: f32 = 28.0
+
+fn draw_hover_thumb(s: AppState, mut v: ui.View<Msg>, hov: HoverCard, slot: f32, emote_size: ui.Size, img: ui.ImageId) {
+    let inner_slot = slot - 4.0f32
+    let slot_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(col_surface(), col_text(), 0.045)),
+        radius: 6.0,
+    })
+    if hov.kind == HOVER_EMOTE {
+        // Emote previews cap width/height instead of forcing a square slot, so wide and tall
+        // emotes keep the tooltip hugging their actual aspect ratio, like Chatterino.
+        let size = emote_size
+        let box_w = if size.w < 1.0f32 { 1.0f32 } else { size.w }
+        let box_h = if size.h < 1.0f32 { 1.0f32 } else { size.h }
+        v.col("thumb", ui.Box { w: .Fixed { pt: box_w }, h: .Fixed { pt: box_h }, align: .Center, justify: .Center, style: slot_st }, |mut v| {
+            if img.is_none() {
+                let ph = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(col_surface(), col_text(), 0.06)), radius: 4.0 })
+                v.rect("ph", ui.Box { w: .Fixed { pt: box_w }, h: .Fixed { pt: box_h }, style: ph })
+            } else {
+                v.image("img", size, img)
+            }
         })
     } else {
-        let font = if seg.kind == 0u8 { bf } else { af }
-        let c = if seg.kind == 4u8 { col_muted() } else { ui.Color.from_rgb(seg.color, 1.0) }
-        let t_st = v.style(ui.Style { font, color: .Some(c) })
-        v.col_ix(si, ui.Box { w: .Hug, h: .Hug }, |mut v| {
-            v.text("t", seg.text.clone(), t_st)
+        v.col("thumb", ui.Box { w: .Fixed { pt: slot }, h: .Fixed { pt: slot }, align: .Center, justify: .Center, style: slot_st }, |mut v| {
+            if img.is_none() {
+                let ph = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(col_surface(), col_text(), 0.06)), radius: 4.0 })
+                v.rect("ph", ui.Box { w: .Fixed { pt: inner_slot }, h: .Fixed { pt: inner_slot }, style: ph })
+            } else {
+                v.image("img", fit_image_size(s, hov.url.clone(), inner_slot), img)
+            }
         })
     }
 }
 
-fn draw_system_message(s: AppState, mut v: ui.View<Msg>, msg: ChatMessage, ix: u64, content_w: f32) {
+fn draw_hover_info(mut v: ui.View<Msg>, hov: HoverCard, centered: bool) {
+    let info_align = if centered { ui.Align.Center } else { ui.Align.Start }
+    v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: info_align }, |mut v| {
+        let title_c = if hov.kind == HOVER_USER && hov.color != 0u32 { ui.Color.from_rgb(hov.color, 1.0) } else { col_text() }
+        v.text("title", hov.title.clone(), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(title_c) }))
+        if hov.subtitle.len > 0u64 {
+            v.text("sub", hov.subtitle.clone(), v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_muted()) }))
+        }
+    })
+}
+
+/// Floating hover card shown when a badge, emote or username is hovered in chat.
+fn draw_hover_card(s: AppState, mut v: ui.View<Msg>, hov: HoverCard, visible: bool, exiting: bool) {
+    let chat_w = hov.chat_w
+    let chat_h = hov.chat_h
+    let avail_w = chat_w - 16.0f32
+    let max_card_w = if avail_w < 236.0f32 { if avail_w < 120.0f32 { 120.0f32 } else { avail_w } } else { 236.0f32 }
+    let is_emote = hov.kind == HOVER_EMOTE
+    let preview_w = std.num.min<f32>(HOVER_EMOTE_MAX_W, std.num.max<f32>(40.0f32, max_card_w - 16.0f32))
+    let preview_size = if is_emote {
+        fit_image_box_size(s, hov.url.clone(), preview_w, HOVER_EMOTE_MAX_H)
+    } else {
+        ui.Size.new(24.0f32, 24.0f32)
+    }
+    let card_w = if is_emote {
+        let title_w = v.measure_text(hov.title.clone(), ui.Font.sized(12.5, ui.FACE_SEMIBOLD))
+        let sub_w = if hov.subtitle.len > 0u64 { v.measure_text(hov.subtitle.clone(), ui.Font.sized(11.0, ui.FACE_MEDIUM)) } else { 0.0f32 }
+        let content_w = std.num.max<f32>(88.0f32, std.num.max<f32>(preview_size.w, std.num.max<f32>(title_w, sub_w)))
+        let want = content_w + 24.0f32
+        let clamped = if want < 112.0f32 { 112.0f32 } else { want }
+        if clamped > max_card_w { max_card_w } else { clamped }
+    } else { max_card_w }
+    let est_h: f32 = if is_emote { preview_size.h + 56.0f32 } else if hov.kind == HOVER_BADGE { 36.0f32 } else { 47.0f32 }
+    let max_x = chat_w - card_w - 8.0f32
+    let gap_y = 1.0f32
+    let slide = 6.0f32
+    let hover_slide_token = motion.Token {
+        enter: motion.Spring { duration: 0.09, bounce: 0.0 },
+        exit: motion.Spring { duration: 0.09, bounce: 0.0 },
+    }
+    let slide_raw = v.spring("emote_hover_slide", if is_emote && visible && !exiting { 0.0f32 } else { 1.0f32 }, hover_slide_token)
+    let emote_slide = if is_emote { slide_raw } else { 0.0f32 }
+    let mut_tx = hov.x
+    let mut_ty = 0.0f32
+    let below_side = false
+    if is_emote {
+        // Emote tooltips open beside the rendered emote (not its square fallback), vertically
+        // centered on its row.
+        let gap_x = 6.0f32
+        let emote_render = emote_chat_size(s, hov.url.clone())
+        let anchor_w = emote_render.w + 2.0f32
+        let right_x = hov.x + anchor_w + gap_x
+        let left_x = hov.x - card_w - gap_x
+        let on_left = false
+        if right_x <= max_x {
+            mut_tx = right_x
+        } else if left_x >= 8.0f32 {
+            mut_tx = left_x
+            on_left = true
+        } else if max_x >= 8.0f32 && right_x > max_x {
+            mut_tx = max_x
+        } else {
+            mut_tx = 8.0f32
+        }
+        // Slide in from the emote side and back out toward it.
+        if on_left {
+            mut_tx = mut_tx + emote_slide * slide
+        } else {
+            mut_tx = mut_tx - emote_slide * slide
+        }
+        let center_y = hov.y + hov.row_h * 0.5f32 - est_h * 0.5f32
+        let max_y = chat_h - est_h - 4.0f32
+        mut_ty = if center_y < 4.0f32 { 4.0f32 }
+            else if max_y >= 4.0f32 && center_y > max_y { max_y }
+            else { center_y }
+    } else {
+        if mut_tx < 8.0f32 { mut_tx = 8.0f32 }
+        if max_x >= 8.0f32 && mut_tx > max_x { mut_tx = max_x }
+        let below = hov.y + hov.row_h + gap_y
+        let above = hov.y - est_h - gap_y
+        mut_ty = above
+        if above < 4.0f32 {
+            if below + est_h <= chat_h - 4.0f32 {
+                mut_ty = below
+                below_side = true
+            } else {
+                let max_y = chat_h - est_h - 4.0f32
+                mut_ty = if max_y > 4.0f32 { max_y } else { 4.0f32 }
+                below_side = mut_ty > hov.y
+            }
+        }
+    }
+    let layer_top = if is_emote {
+        hov.origin_y + mut_ty
+    } else if below_side {
+        if exiting { hov.origin_y + mut_ty - slide } else { hov.origin_y + mut_ty }
+    } else if exiting {
+        slide
+    } else {
+        0.0f32
+    }
+    let pos_st = v.style(ui.Style { pad: ui.Insets { left: hov.origin_x + mut_tx, top: layer_top, right: 0.0, bottom: 0.0 } })
+    v.col("hover_layer", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: pos_st }, |mut v| {
+        let slot_bottom = hov.origin_y + hov.y - gap_y
+        let slot_h: ui.Sizing = if is_emote || below_side { .Hug } else { .Fixed { pt: if slot_bottom > 0.0f32 { slot_bottom } else { 0.0f32 } } }
+        let slot_st = v.style(ui.Style {
+            transition: if exiting { .Curve(motion.Spring { duration: 0.09, bounce: 0.0 }) } else { .Inherit },
+        })
+        v.col("hover_slot", ui.Box { w: .Fixed { pt: card_w }, h: slot_h, align: .Start, justify: if is_emote || below_side { .Start } else { .End }, style: slot_st }, |mut v| {
+        v.col("hover_anchor", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+        if visible {
+        let enter_dy = if is_emote { 0.0f32 } else if below_side { -slide } else { slide }
+        let motion_st = v.style(ui.Style {
+            transition: .Curve(motion.Spring { duration: 0.09, bounce: 0.0 }),
+            fade_enter: true, enter_dy,
+            opacity: if exiting { 0.0 } else { 1.0 },
+        })
+        v.col("hover_motion", ui.Box { w: .Hug, h: .Hug, style: motion_st }, |mut v| {
+        let compact_badge = hov.kind == HOVER_BADGE
+        let card_st = v.style(ui.Style {
+            overlay: true, blocks_input: false,
+            bg: .Some(col_surface()), radius: 8.0,
+            border_w: 0.5, border: .Some(ui.Color.from_rgb(0x363636, 1.0)),
+            shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.45,
+            pad: ui.Insets { left: 8.0, top: if compact_badge { 6.0 } else { 8.0 }, right: 8.0, bottom: if compact_badge { 6.0 } else { 8.0 } },
+        })
+        let img = emote_frame_id(s, hov.url.clone())
+        draw_hover_card_body(s, mut v, hov, card_w, preview_size, img, card_st)
+        })
+        }
+        })
+        })
+    })
+}
+
+fn draw_hover_card_body(s: AppState, mut v: ui.View<Msg>, hov: HoverCard, card_w: f32, preview_size: ui.Size, img: ui.ImageId, card_st: ui.StyleId) {
+    if hov.kind == HOVER_EMOTE {
+        v.col("hover_card", ui.Box { w: .Fixed { pt: card_w }, h: .Hug, gap: 8.0, align: .Center, style: card_st }, |mut v| {
+            draw_hover_thumb(s, mut v, hov, HOVER_EMOTE_MAX_H, preview_size, img)
+            draw_hover_info(mut v, hov, true)
+        })
+    } else {
+        v.row("hover_card", ui.Box { w: .Fixed { pt: card_w }, h: .Hug, gap: 8.0, align: .Center, style: card_st }, |mut v| {
+            if hov.kind == HOVER_BADGE {
+                draw_hover_thumb(s, mut v, hov, 24.0f32, preview_size, img)
+            }
+            draw_hover_info(mut v, hov, false)
+        })
+    }
+}
+
+/// Computes screen-space placement (AppKit bottom-left origin) for the dedicated tooltip window.
+/// `win_tl_x`/`win_tl_y` are the main window content view's top-left corner in screen coordinates;
+/// `vis` is the usable display rect (also bottom-left origin).
+pub fn compute_tooltip_layout(s: AppState, hov: HoverCard, win_tl_x: f32, win_tl_y: f32, vis: ui.Rect) -> TooltipWin {
+    let out = TooltipWin {}
+    let is_emote = hov.kind == HOVER_EMOTE
+    let scr_avail_w = vis.w - 16.0f32
+    let max_card_w = if scr_avail_w < 236.0f32 { if scr_avail_w < 120.0f32 { 120.0f32 } else { scr_avail_w } } else { 236.0f32 }
+    let preview_w = std.num.min<f32>(HOVER_EMOTE_MAX_W, std.num.max<f32>(40.0f32, max_card_w - 16.0f32))
+    let preview_size = if is_emote {
+        fit_image_box_size(s, hov.url.clone(), preview_w, HOVER_EMOTE_MAX_H)
+    } else {
+        ui.Size.new(24.0f32, 24.0f32)
+    }
+    let card_w = if is_emote {
+        let content_w = std.num.max<f32>(88.0f32, std.num.max<f32>(preview_size.w, std.num.max<f32>(hov.title_w, hov.sub_w)))
+        let want = content_w + 24.0f32
+        let clamped = if want < 112.0f32 { 112.0f32 } else { want }
+        if clamped > max_card_w { max_card_w } else { clamped }
+    } else { max_card_w }
+    let card_w_r = std.f32.ceil(card_w)
+    // Slight vertical headroom so the `.Hug` card never clips; `draw_tooltip_window` aligns it to
+    // the anchored edge (or center for emotes) inside this slot.
+    let card_h_r = std.f32.ceil(if is_emote { preview_size.h + 62.0f32 } else if hov.kind == HOVER_BADGE { 44.0f32 } else { 54.0f32 })
+    let ax_left = win_tl_x + MAIN_STACK_X + hov.origin_x + hov.x
+    let ay_top = win_tl_y - (MAIN_STACK_Y + hov.origin_y + hov.y)
+    let ay_bot = ay_top - hov.row_h
+    let scr_left = vis.x + 8.0f32
+    let scr_right = vis.x + vis.w - 8.0f32
+    let scr_bot = vis.y + 8.0f32
+    let scr_top = vis.y + vis.h - 8.0f32
+    let max_x = if scr_right - card_w_r > scr_left { scr_right - card_w_r } else { scr_left }
+    let max_y = if scr_top - card_h_r > scr_bot { scr_top - card_h_r } else { scr_bot }
+    let card_x = ax_left
+    let card_bot = ay_top
+    let on_left = false
+    let below_side = false
+    if is_emote {
+        let gap_x = 6.0f32
+        let anchor_w = emote_chat_size(s, hov.url.clone()).w + 2.0f32
+        let right_x = ax_left + anchor_w + gap_x
+        let left_x = ax_left - card_w_r - gap_x
+        if right_x + card_w_r <= scr_right {
+            card_x = right_x
+        } else if left_x >= scr_left {
+            card_x = left_x
+            on_left = true
+        } else {
+            card_x = if right_x < scr_left { scr_left } else if right_x > max_x { max_x } else { right_x }
+        }
+        let center_y = (ay_top + ay_bot) * 0.5f32
+        let want_bot = center_y - card_h_r * 0.5f32
+        card_bot = if want_bot < scr_bot { scr_bot } else if want_bot > max_y { max_y } else { want_bot }
+    } else {
+        card_x = if ax_left < scr_left { scr_left } else if ax_left > max_x { max_x } else { ax_left }
+        let gap_y = 2.0f32
+        let above_bot = ay_top + gap_y
+        if above_bot + card_h_r <= scr_top {
+            card_bot = above_bot
+        } else {
+            let below_bot = ay_bot - gap_y - card_h_r
+            if below_bot >= scr_bot {
+                card_bot = below_bot
+                below_side = true
+            } else {
+                card_bot = max_y
+                below_side = card_bot < ay_bot
+            }
+        }
+    }
+    out.visible = true
+    out.card_w = card_w_r
+    out.card_h = card_h_r
+    out.win_w = card_w_r + TOOLTIP_PAD_X * 2.0f32
+    out.win_h = card_h_r + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOT
+    out.origin_x = std.f32.floor(card_x - TOOLTIP_PAD_X + 0.5f32)
+    out.origin_y = std.f32.floor(card_bot - TOOLTIP_PAD_BOT + 0.5f32)
+    out.on_left = on_left
+    out.below_side = below_side
+    out
+}
+
+/// Draws the hover card inside the desktop's transparent `OverlayHud` tooltip window.
+pub fn draw_tooltip_window(s: AppState, mut v: ui.View<Msg>) {
+    let phase = s.hover_tip.phase
+    let visible = s.tooltip_win.visible && (phase == HOVER_TIP_SHOWN || phase == HOVER_TIP_HOLD || phase == HOVER_TIP_OUT)
+    let exiting = phase == HOVER_TIP_OUT
+    let hov = s.hover_tip.card
+    let is_emote = hov.kind == HOVER_EMOTE
+    let card_w = s.tooltip_win.card_w
+    let preview_w = std.num.min<f32>(HOVER_EMOTE_MAX_W, std.num.max<f32>(40.0f32, card_w - 16.0f32))
+    let preview_size = if is_emote {
+        fit_image_box_size(s, hov.url.clone(), preview_w, HOVER_EMOTE_MAX_H)
+    } else {
+        ui.Size.new(24.0f32, 24.0f32)
+    }
+    let slide = 6.0f32
+    let hover_slide_token = motion.Token {
+        enter: motion.Spring { duration: 0.09, bounce: 0.0 },
+        exit: motion.Spring { duration: 0.09, bounce: 0.0 },
+    }
+    let slide_raw = v.spring("emote_hover_slide", if is_emote && visible && !exiting { 0.0f32 } else { 1.0f32 }, hover_slide_token)
+    let slide_dx = if is_emote {
+        if s.tooltip_win.on_left { slide_raw * slide } else { 0.0f32 - slide_raw * slide }
+    } else { 0.0f32 }
+    let root_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        pad: ui.Insets {
+            left: TOOLTIP_PAD_X + slide_dx,
+            top: TOOLTIP_PAD_TOP,
+            right: TOOLTIP_PAD_X - slide_dx,
+            bottom: TOOLTIP_PAD_BOT,
+        },
+    })
+    let justify = if is_emote { ui.Justify.Center } else if s.tooltip_win.below_side { ui.Justify.Start } else { ui.Justify.End }
+    v.col("tip_root", ui.Box { w: .Fill, h: .Fill, align: .Start, justify, style: root_st }, |mut v| {
+        if visible && hov.kind != HOVER_NONE {
+            let enter_dy = if is_emote { 0.0f32 } else if s.tooltip_win.below_side { -slide } else { slide }
+            let motion_st = v.style(ui.Style {
+                transition: .Curve(motion.Spring { duration: 0.09, bounce: 0.0 }),
+                fade_enter: true, enter_dy,
+                opacity: if exiting { 0.0 } else { 1.0 },
+            })
+            v.col("hover_motion", ui.Box { w: .Hug, h: .Hug, style: motion_st }, |mut v| {
+                let compact_badge = hov.kind == HOVER_BADGE
+                let card_st = v.style(ui.Style {
+                    overlay: true, blocks_input: false,
+                    bg: .Some(col_surface()), radius: 8.0,
+                    border_w: 0.5, border: .Some(ui.Color.from_rgb(0x363636, 1.0)),
+                    shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.45,
+                    pad: ui.Insets { left: 8.0, top: if compact_badge { 6.0 } else { 8.0 }, right: 8.0, bottom: if compact_badge { 6.0 } else { 8.0 } },
+                })
+                let img = if s.tooltip_win.img_url == hov.url { s.tooltip_win.img_id } else { ui.ImageId.none() }
+                draw_hover_card_body(s, mut v, hov, card_w, preview_size, img, card_st)
+            })
+        }
+    })
+    v.reads_viewport = true
+}
+
+fn draw_system_message(s: AppState, mut v: ui.View<Msg>, msg: ChatMessage, ix: u64, content_w: f32, group_prev: bool, group_next: bool) {
     let accent = msg.kind == MSG_ACCENT
     let row_bg = if accent { ui.Color.over_srgb(col_bg(), col_accent(), 0.08) } else { ui.Color.clear() }
-    let row_st = v.style(ui.Style { bg: .Some(row_bg), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0) })
-    let t_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(if accent { col_accent_soft() } else { col_dim() }) })
+    let linked = accent && (group_prev || group_next)
+    let radius: f32 = if linked { 0.0 } else { 5.0 }
+    let radii: Option<ui.CornerRadii> = if !linked { .None }
+        else if !group_prev { .Some(ui.CornerRadii.new(5.0, 5.0, 0.0, 0.0)) }
+        else if !group_next { .Some(ui.CornerRadii.new(0.0, 0.0, 5.0, 5.0)) }
+        else { .Some(ui.CornerRadii.zero()) }
+    let row_st = v.style(ui.Style { bg: .Some(row_bg), radius, radii, pad: ui.Insets { left: 4.0, top: 3.0, right: 6.0, bottom: 3.0 } })
+    let t_font = ui.Font.sized(system_message_pt(accent, s.settings.font_pt), ui.FACE_MEDIUM)
+    let t_st = v.style(ui.Style { font: t_font, color: .Some(if accent { col_accent_soft() } else { col_dim() }) })
+    let ts_w = if s.settings.timestamps { chat_timestamp_w(s.settings.font_pt) } else { 0.0f32 }
+    // Single-line notices center their timestamp on the line just like chat rows. Wrapped
+    // notices baseline-align so the timestamp stays with the first line instead of the block.
+    // Keep a small margin under the wrap width so borderline notices take the baseline path.
+    let fits_one_line = !msg.text.contains("\n") && v.measure_text(msg.text.clone(), t_font) <= content_w - ts_w - 26.0f32
+    let sys_align = if fits_one_line { ui.Align.Center } else { ui.Align.Baseline }
     v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, style: row_st }) { mut v =>
-        v.row("sys", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
+        v.row("sys", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: sys_align }) { mut v =>
             if s.settings.timestamps {
-                let ts_st = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MEDIUM), color: .Some(col_dim()) })
-                v.col("ts", ui.Box { w: .Fixed { pt: 30.0 }, h: .Hug, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 2.0) }) }) { mut v =>
+                let ts_st = v.style(ui.Style { font: ui.Font.sized(chat_timestamp_pt(s.settings.font_pt), ui.FACE_MEDIUM), color: .Some(col_dim()) })
+                v.col("ts", ui.Box { w: .Fixed { pt: ts_w }, h: .Hug }) { mut v =>
                     v.text("t", msg.time.clone(), ts_st)
                 }
             }
@@ -647,46 +2021,61 @@ fn draw_system_message(s: AppState, mut v: ui.View<Msg>, msg: ChatMessage, ix: u
             })
         }
     }
-    let _ = content_w
 }
 
 // ---------------------------------------------------------------------------
 // Composer
 // ---------------------------------------------------------------------------
 
-fn draw_composer(s: AppState, mut v: ui.View<Msg>) {
-    let ch = active_channel(s)
-    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 5.0, top: 3.0, right: 5.0, bottom: 6.0 } })
-    v.row("composer_bar", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 0.0, align: .Center, style: bar_st }) { mut v =>
-        let shell_st = v.style(ui.Style {
-            bg: .Some(col_surface()), hover_bg: .Some(col_surface()), radius: 6.0,
-            border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
-            pad: ui.Insets { left: 8.0, top: 0.0, right: 3.0, bottom: 0.0 },
+fn draw_composer(s: AppState, mut v: ui.View<Msg>, ti: u64, pi: u64, pane: PaneState) {
+    let ch = pane.channel.clone()
+    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 8.0, top: COMPOSER_PAD_TOP, right: 8.0, bottom: COMPOSER_PAD_BOTTOM } })
+    v.row("composer_bar", ui.Box { w: .Fill, h: .Fixed { pt: COMPOSER_BAR_H }, gap: 0.0, align: .Center, style: bar_st }) { mut v =>
+        let edge_st = v.style(ui.Style {
+            radius: 7.0, pad: ui.Insets.all(0.5),
+            gradient: .Some(hex_edge_grad(hex_edge_top(), hex_edge_bottom())),
+            shadow_blur: 8.0, shadow_dy: 1.0, shadow_alpha: 0.18,
         })
-        v.row("composer_shell", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 2.0, align: .Center, style: shell_st }) { mut v =>
-            let input_st = v.style(ui.Style {
-                bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), radius: 5.0,
-                border_w: 0.0, color: .Some(col_text()),
-                font: body_font(s), pad: ui.Insets.xy(0.0, 0.0),
+        v.row("composer_edge", ui.Box { w: .Fill, h: .Fixed { pt: COMPOSER_EDGE_H }, gap: 0.0, align: .Center, style: edge_st }) { mut v =>
+            let shell_st = v.style(ui.Style {
+                bg: .Some(col_surface()), hover_bg: .Some(col_surface()), radius: 6.5,
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 },
             })
-            let placeholder = if s.account_login.len > 0u64 {
-                let p: str = "Send message as @"
-                p.push(s.account_login.clone())
-                p.push("…")
-                p
-            } else if ch.len > 0u64 {
-                let p: str = "Message #"
-                p.push(ch.clone())
-                p
-            } else { "Join a channel to chat".clone() }
-            let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, font: .Some(body_font(s)), style: input_st }
-            v.text_field("composer_field", placeholder, s.composer, spec, |move change| .ComposerChanged { change })
-            v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ComposerSubmit)
-            v.on_key(ui.KeyIn.Tab, ui.Mods {}, .ComposerComplete)
-            v.on_key(ui.KeyIn.Up, ui.Mods {}, .HistoryPrev)
-            v.on_key(ui.KeyIn.Down, ui.Mods {}, .HistoryNext)
-            icon_chip(mut v, "emote_btn", "face.smiling", 0u8, .OpenEmotes)
-            icon_chip(mut v, "send_btn", "arrow.up", 2u8, .ComposerSubmit)
+            v.row("composer_shell", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, style: shell_st }) { mut v =>
+                v.on_click(.ComposerFocus { tab: ti, pane: pi })
+                let caret_on = caret_blink_on(s)
+                let val_len = if s.composers.get_view(ch.clone()) is .Some(f) { f.value.len } else { 0u64 }
+                let ink = if val_len == 0u64 { col_faint() } else { col_text() }
+                let input_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), radius: 0.0,
+                    border_w: 0.0, color: .Some(ink),
+                    caret_ink: .Some(if caret_on { col_text() } else { ui.Color.clear() }),
+                    font: body_font(s),
+                    pad: ui.Insets { left: 12.0, top: 9.0, right: 8.0, bottom: 9.0 },
+                })
+                let placeholder = if s.active_login.len > 0u64 {
+                    let p: str = "Send message as "
+                    p.push(display_name_for(s, s.active_login.clone()))
+                    p.push("…")
+                    p
+                } else if ch.len > 0u64 {
+                    let p: str = "Message "
+                    p.push(display_name_for(s, ch.clone()))
+                    p
+                } else { "Join a channel to chat".clone() }
+                let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, font: .Some(body_font(s)), style: input_st }
+                if s.composers.get_view(ch.clone()) is .Some(f) {
+                    let ch_msg = ch.clone()
+                    v.text_field("composer_field", placeholder, f, spec, |move change| .ComposerChanged { channel: ch_msg.clone(), change })
+                    // Focusing a pane's composer also activates that pane and restarts the caret blink.
+                    v.on_input_masked(ui.InputMask.of(.Focus)) { move _ev => .Send(.ComposerFocus { tab: ti, pane: pi }) }
+                }
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ComposerSubmit { channel: ch.clone() })
+                v.on_key(ui.KeyIn.Tab, ui.Mods {}, .ComposerComplete { channel: ch.clone() })
+                v.on_key(ui.KeyIn.Up, ui.Mods {}, .HistoryPrev { channel: ch.clone() })
+                v.on_key(ui.KeyIn.Down, ui.Mods {}, .HistoryNext { channel: ch.clone() })
+                composer_icon_chip(mut v, "emote_btn", "smiley", 0u8, .OpenEmotes { channel: ch.clone() })
+            }
         }
     }
 }
@@ -723,32 +2112,26 @@ pub fn search_field_id() -> ui.Id {
     ui.key("root").child("modal").child("center").child("middle").child("card").child("search_field")
 }
 
-pub fn account_client_id() -> ui.Id {
-    ui.key("root").child("modal").child("center").child("middle").child("card").child("client_id_field")
-}
-
-pub fn account_token_id() -> ui.Id {
-    ui.key("root").child("modal").child("center").child("middle").child("card").child("token_field")
+pub fn emote_search_id() -> ui.Id {
+    ui.key("root").child("modal").child("center").child("middle").child("card").child("emote_search_field")
 }
 
 fn modal_scrim(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.80)), overlay: true, blocks_input: true })
+    // Settings is tall enough to reach the title strip; keep it clear of the traffic lights.
+    let top_inset = if s.modal is .Settings { 52.0 } else { 22.0 }
+    let center_st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: top_inset, right: 8.0, bottom: 22.0 } })
     v.stack("modal", ui.Box { w: .Fill, h: .Fill, style: scrim_st }, |mut v| {
-        v.col("center", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
-            v.row("middle", ui.Box { w: .Fill, h: .Hug }, |mut v| {
-                v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+        v.col("center", ui.Box { w: .Fill, h: .Fill, style: center_st }, |mut v| {
+            v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
                 match s.modal {
                     .None => (),
                     .Settings => draw_settings_modal(s, mut v, vw, vh),
-                    .Account => draw_account_modal(s, mut v, vw, vh),
                     .Search => draw_search_modal(s, mut v, vw, vh),
                     .ChannelPicker => draw_picker_modal(s, mut v, vw, vh),
                     .Emotes => draw_emote_modal(s, mut v, vw, vh),
                 }
-                v.spacer("right", .Fill, .Fixed { pt: 0.0 })
             })
-            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
         })
     })
 }
@@ -786,243 +2169,572 @@ fn modal_title_row(mut v: ui.View<Msg>, title: str, sub: str) {
             }
         }
         v.space()
-        icon_chip(mut v, "close", "xmark", 1u8, .CloseModal)
+        modal_close_button(mut v, "close", .CloseModal)
     }
+}
+
+const INPUT_H: f32 = 34.0
+
+fn caret_blink_on(s: AppState) -> bool {
+    s.caret_blink_ms % 1060u64 < 530u64
+}
+
+/// Focus changes handled inside the UI router never reach `update` as ordinary clicks;
+/// report them so the caret blink phase restarts from solid-on.
+fn reset_blink_on_focus(mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Focus)) { move _ev => .Send(.CaretBlinkReset) }
+}
+
+/// Shared OpenCode-style text input: centered 13 pt line, faint placeholder, blinking caret.
+fn text_input_style(mut v: ui.View<Msg>, s: AppState, value_len: u64, bg: ui.Color, hover: ui.Color) -> ui.StyleId {
+    let ink = if value_len == 0u64 { col_faint() } else { col_text() }
+    let caret = if caret_blink_on(s) { col_text() } else { ui.Color.clear() }
+    let pad_y = (INPUT_H - 16.0) * 0.5
+    v.style(ui.Style {
+        bg: .Some(bg), hover_bg: .Some(hover), radius: 6.0,
+        border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
+        color: .Some(ink), caret_ink: .Some(caret),
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+        pad: ui.Insets { left: 10.0, top: pad_y, right: 10.0, bottom: pad_y },
+    })
+}
+
+fn modal_input_style(mut v: ui.View<Msg>, s: AppState, value_len: u64) -> ui.StyleId {
+    text_input_style(mut v, s, value_len, col_surface(), col_raised())
 }
 
 fn section_label(mut v: ui.View<Msg>, title: str) {
-    v.text("section", title, v.style(ui.Style { font: caps_font(), color: .Some(col_dim()), pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
+    v.text("section", title, v.style(ui.Style {
+        font: hex_section_font(),
+        color: .Some(col_muted()),
+        pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 },
+    }))
 }
 
-fn field_label(mut v: ui.View<Msg>, title: str) {
-    v.text("flabel", title, v.style(ui.Style { font: caps_font(), color: .Some(col_dim()) }))
+// ---------------------------------------------------------------------------
+// Settings — Hex's OpenCode-theme settings surface
+// ---------------------------------------------------------------------------
+
+fn hex_font(size: f32, face: u8, line: f32, tracking: f32) -> ui.Font {
+    let base = ui.Font.sized(size, face)
+    ui.Font { line_height: line, trim_line_height: false, letter_spacing: tracking, ..base }
 }
 
-/// Field on the modal surface (account, search).
-fn input_style(mut v: ui.View<Msg>, h: f32) -> ui.StyleId {
-    let _ = h
+fn hex_ui() -> ui.Font { hex_font(13.0, FACE_INTER_440, 20.0, -0.04) }
+fn hex_ui_medium() -> ui.Font { hex_font(13.0, FACE_INTER_530, 20.0, -0.04) }
+fn hex_section_font() -> ui.Font { hex_font(13.0, FACE_INTER_530, 16.0, -0.04) }
+fn hex_description_font() -> ui.Font { hex_font(12.0, FACE_INTER_440, 16.0, 0.0) }
+fn hex_ui_compact() -> ui.Font { hex_font(13.0, FACE_INTER_440, 16.0, -0.04) }
+fn hex_segment_font() -> ui.Font { hex_font(13.0, FACE_INTER_440, 13.0, -0.04) }
+
+fn hex_col(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+/// Hex's top-lit hairline: a 0.5 pt border gradient that is stronger at the top edge
+/// (light catching the upper lip) and fades toward the bottom (shadow under the lip).
+fn hex_edge_grad(top: ui.Color, bottom: ui.Color) -> ui.Gradient {
+    ui.Gradient { from: top, to: bottom, vertical: true, rim_alpha: 0.0 }
+}
+
+// Spaceman's card rim: one 0.5 pt stroke lit from above — top #42, sides fall through #2d,
+// bottom #22. Keep these opaque sRGB values so the dark surfaces stay quiet.
+fn hex_edge_top() -> ui.Color { hex_col(0x424242u32) }
+fn hex_edge_bottom() -> ui.Color { hex_col(0x222222u32) }
+fn hex_edge_soft_top() -> ui.Color { hex_col(0x323232u32) }
+fn hex_edge_soft_bottom() -> ui.Color { hex_col(0x1e1e1eu32) }
+fn hex_edge_overlay_top() -> ui.Color { hex_col(0x404040u32) }
+fn hex_edge_overlay_bottom() -> ui.Color { hex_col(0x202020u32) }
+fn hex_edge_tab_top() -> ui.Color { hex_col(0x414141u32) }
+fn hex_edge_tab_bottom() -> ui.Color { hex_col(0x232323u32) }
+fn hex_edge_bright_top() -> ui.Color { hex_col(0x868686u32) }
+fn hex_edge_bright_bottom() -> ui.Color { hex_col(0x747474u32) }
+
+fn hex_edge_st(mut v: ui.View<Msg>, radius: f32, top: ui.Color, bottom: ui.Color) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(col_surface()), hover_bg: .Some(col_raised()), radius: 6.0,
-        border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
-        color: .Some(col_text()),
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0),
+        radius, pad: ui.Insets.all(0.5),
+        gradient: .Some(hex_edge_grad(top, bottom)),
+        clip_children: true,
     })
 }
 
-/// Field inside a settings card (recessed on the card surface).
-fn input_style_card(mut v: ui.View<Msg>, h: f32) -> ui.StyleId {
-    let _ = h
+fn settings_modal_st(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(col_bg()), hover_bg: .Some(col_raised()), radius: 6.0,
-        border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
-        color: .Some(col_text()),
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0),
+        overlay: true, blocks_input: true,
+        radius: 10.0,
+        gradient: .Some(hex_edge_grad(hex_edge_overlay_top(), hex_edge_overlay_bottom())),
+        shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.50,
+        pad: ui.Insets.all(0.5), clip_children: true,
     })
 }
 
-fn settings_card_st(mut v: ui.View<Msg>) -> ui.StyleId {
+fn hex_panel_st(mut v: ui.View<Msg>) -> ui.StyleId {
+    hex_edge_st(mut v, 8.0, hex_edge_soft_top(), hex_edge_soft_bottom())
+}
+
+fn hex_card_st(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(col_surface()), radius: 8.0,
-        border_w: 0.5, border: .Some(col_border()),
+        radius: 8.0, pad: ui.Insets.all(0.5),
+        gradient: .Some(hex_edge_grad(hex_edge_top(), hex_edge_bottom())),
+        shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.38,
     })
 }
 
-fn toggle_row(mut v: ui.View<Msg>, key: str, label: str, desc: str, on: bool, move msg: Msg) {
-    let row_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 7.0, right: 12.0, bottom: 7.0 } })
-    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: row_st }) { mut v =>
-        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            v.text("t", label, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-            if desc.len > 0u64 {
-                v.text("d", desc, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
-            }
-        }
-        switch_ctl(mut v, "switch", on, move msg)
+fn hex_card_inner_st(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col_bg()), radius: 7.5 })
+}
+
+fn hex_hairline(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(hex_col(0x282828u32)) })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 0.5 } }) { mut v =>
+        v.spacer("l", .Fixed { pt: 16.0 }, .Fixed { pt: 0.5 })
+        v.rect("line", ui.Box { w: .Fill, h: .Fill, style: st })
+        v.spacer("r", .Fixed { pt: 16.0 }, .Fixed { pt: 0.5 })
     }
 }
 
-fn narrow_desc(narrow: bool, text: str) -> str {
-    if narrow { "" } else { text.clone() }
+fn hex_switch(mut v: ui.View<Msg>, key: str, on: bool) {
+    let track_st = v.style(ui.Style {
+        bg: .Some(if on { hex_col(0x3b5cf6u32) } else { hex_col(0x5c5c5cu32) }),
+        radius: 8.0, pad: ui.Insets.all(1.0),
+        shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.25,
+    })
+    let knob_st = v.style(ui.Style {
+        bg: .Some(if on { hex_col(0xeeeeeeu32) } else { hex_col(0xf2f2f2u32) }),
+        radius: 7.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.30,
+    })
+    v.row(key, ui.Box {
+        w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 16.0 },
+        align: if on { .End } else { .Start }, style: track_st,
+    }) { mut v =>
+        v.rect("knob", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fixed { pt: 14.0 }, style: knob_st })
+    }
 }
 
-fn font_size_segment(mut v: ui.View<Msg>, cur: u64) {
-    let seg_st = v.style(ui.Style {
-        bg: .Some(col_bg()), radius: 7.0,
-        border_w: 0.5, border: .Some(col_border()),
-        pad: ui.Insets.all(2.0),
+/// Hex kit button: kind 0 = contrast/primary, 1 = neutral, 2 = danger.
+fn hex_button(mut v: ui.View<Msg>, key: str, label: str, kind: u8, small: bool, move msg: Msg) {
+    let h = if small { 24.0 } else { 28.0 }
+    let px = if small { 8.5 } else { 10.5 }
+    let rad = if small { 4.0 } else { 6.0 }
+    let base = if kind == 0u8 { hex_col(0x5c5c5cu32) } else { hex_col(0x242424u32) }
+    let hover = if kind == 0u8 { hex_col(0x464646u32) } else { hex_col(0x2c2c2cu32) }
+    let pressed = if kind == 0u8 { hex_col(0x3c3c3cu32) } else { hex_col(0x343434u32) }
+    let top_edge = if kind == 0u8 { hex_edge_bright_top() } else { hex_edge_top() }
+    let bot_edge = if kind == 0u8 { hex_edge_bright_bottom() } else { hex_edge_bottom() }
+    let ink = if kind == 2u8 { col_danger() } else { col_text() }
+    let edge = v.style(ui.Style {
+        radius: rad, pad: ui.Insets.all(0.5),
+        gradient: .Some(hex_edge_grad(top_edge, bot_edge)),
+        shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.25,
     })
-    v.row("seg", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: seg_st }) { mut v =>
-        for sz in [11u64, 12u64, 13u64, 14u64, 15u64, 16u64] {
-            let active = cur == sz
-            chip_small(mut v, "sz", fmt_usize(sz), if active { 4u8 } else { 0u8 }, .SelectFont { size: sz })
+    let st = v.style(ui.Style {
+        bg: .Some(base), hover_bg: .Some(hover), pressed_bg: .Some(pressed),
+        radius: rad - 0.5, inherit_hover: true,
+        pad: ui.Insets { left: px, top: 0.0, right: px, bottom: 0.0 },
+    })
+    let lbl = v.style(ui.Style { font: hex_ui_medium(), color: .Some(ink) })
+    v.col(key, ui.Box { w: .Hug, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: edge }) { mut v =>
+        v.on_click(move msg)
+        v.col("btn", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+            v.label_styled(label, lbl)
         }
+    }
+}
+
+fn hex_field_style(mut v: ui.View<Msg>, s: AppState, value_len: u64) -> ui.StyleId {
+    let ink = if value_len == 0u64 { col_dim() } else { col_text() }
+    let caret = if caret_blink_on(s) { col_text() } else { ui.Color.clear() }
+    v.style(ui.Style {
+        bg: .Some(col_bg()), hover_bg: .Some(hex_col(0x1c1c1cu32)), radius: 5.5,
+        color: .Some(ink), caret_ink: .Some(caret),
+        font: hex_ui_compact(),
+        pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0 },
+    })
+}
+
+fn hex_toggle_row(mut v: ui.View<Msg>, key: str, label: str, desc: str, on: bool, move msg: Msg) {
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 },
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, min_h: 60.0, gap: 16.0, align: .Center, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("label", label, v.style(ui.Style { font: hex_ui(), color: .Some(col_text()) }))
+            v.text("description", desc, v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
+        }
+        hex_switch(mut v, "switch", on)
+    }
+}
+
+fn hex_font_step(mut v: ui.View<Msg>, key: str, up: bool, enabled: bool) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(if enabled { hex_col(0x2a2a2au32) } else { ui.Color.clear() }),
+        pressed_bg: .Some(if enabled { hex_col(0x323232u32) } else { ui.Color.clear() }),
+        radius: 3.0,
+    })
+    let ink = if enabled { col_muted() } else { col_faint() }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(.StepFont { up: up }) }
+        v.icon("ico", if up { "chevron.up" } else { "chevron.down" }, ui.Size.new(8.0, 8.0), icon_spec(ink))
+    }
+}
+
+fn hex_font_size_field(mut v: ui.View<Msg>, s: AppState) {
+    let edge = hex_edge_st(mut v, 6.0, hex_edge_top(), hex_edge_bottom())
+    v.col("font_field_edge", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 29.0 }, style: edge }) { mut v =>
+        let shell_st = v.style(ui.Style {
+            bg: .Some(col_bg()), hover_bg: .Some(hex_col(0x1c1c1cu32)), radius: 5.5,
+            inherit_hover: true, clip_children: true,
+            pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 },
+        })
+        v.row("font_field_shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center, style: shell_st }) { mut v =>
+            let ink = if s.font_input.value.len == 0u64 { col_dim() } else { col_text() }
+            let caret = if caret_blink_on(s) { col_text() } else { ui.Color.clear() }
+            let fst = v.style(ui.Style {
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), radius: 0.0,
+                color: .Some(ink), caret_ink: .Some(caret), font: hex_ui_compact(),
+                pad: ui.Insets.zero(),
+            })
+            v.text_field("font_field", "Chat font size", s.font_input, ui.FieldSpec { w: .Fill, h: .Fill, font: .Some(hex_ui_compact()), style: fst }, |move change| .FieldChanged { which: FIELD_FONT, change })
+            reset_blink_on_focus(mut v)
+            let cur = s.settings.font_pt
+            v.col("font_stepper", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fill, gap: 0.0 }) { mut v =>
+                hex_font_step(mut v, "font_up", true, cur < 18u64)
+                hex_font_step(mut v, "font_down", false, cur > 11u64)
+            }
+        }
+    }
+}
+
+/// Maps a 24-unit Lucide viewBox into the 14 pt canvas used by the settings tabs.
+fn svg_pt(x: f32, y: f32) -> ui.canvas.Pt {
+    let s = 14.0 / 24.0
+    ui.canvas.Pt.new(x * s, y * s)
+}
+
+fn svg_stroke(ink: ui.Color) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: 1.1666667, ink: ink, caps: ui.CAP_ROUND }
+}
+
+fn draw_icon_sliders(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = svg_stroke(ink)
+    c.line(svg_pt(10.0, 5.0), svg_pt(3.0, 5.0), st)
+    c.line(svg_pt(12.0, 19.0), svg_pt(3.0, 19.0), st)
+    c.line(svg_pt(14.0, 3.0), svg_pt(14.0, 7.0), st)
+    c.line(svg_pt(16.0, 17.0), svg_pt(16.0, 21.0), st)
+    c.line(svg_pt(21.0, 12.0), svg_pt(12.0, 12.0), st)
+    c.line(svg_pt(21.0, 19.0), svg_pt(16.0, 19.0), st)
+    c.line(svg_pt(21.0, 5.0), svg_pt(14.0, 5.0), st)
+    c.line(svg_pt(8.0, 10.0), svg_pt(8.0, 14.0), st)
+    c.line(svg_pt(8.0, 12.0), svg_pt(3.0, 12.0), st)
+}
+
+fn draw_icon_account(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = svg_stroke(ink)
+    c.arc(svg_pt(12.0, 7.0), 4.0 * (14.0 / 24.0), 0.0, 6.2831855, st)
+    c.line(svg_pt(19.0, 21.0), svg_pt(19.0, 19.0), st)
+    c.cubic_bezier(svg_pt(19.0, 19.0), svg_pt(19.0, 16.7908), svg_pt(17.2092, 15.0), svg_pt(15.0, 15.0), st)
+    c.line(svg_pt(15.0, 15.0), svg_pt(9.0, 15.0), st)
+    c.cubic_bezier(svg_pt(9.0, 15.0), svg_pt(6.7908, 15.0), svg_pt(5.0, 16.7908), svg_pt(5.0, 19.0), st)
+    c.line(svg_pt(5.0, 19.0), svg_pt(5.0, 21.0), st)
+}
+
+fn settings_tab(mut v: ui.View<Msg>, key: str, label: str, icon_kind: u8, active: bool, section: u8) {
+    let ink = if active { col_text() } else { col_muted() }
+    let icon_ink = if active { col_contrast() } else { col_dim() }
+    let lbl = v.style(ui.Style { font: hex_ui_medium(), color: .Some(ink), text_trim: ui.TextTrim.Cap })
+    if active {
+        let edge = hex_edge_st(mut v, 5.0, hex_edge_tab_top(), hex_edge_tab_bottom())
+        let body = v.style(ui.Style {
+            bg: .Some(hex_col(0x2e2e2eu32)), hover_bg: .Some(hex_col(0x333333u32)), radius: 4.5,
+            inherit_hover: true,
+            pad: ui.Insets { left: 9.5, top: 0.0, right: 9.5, bottom: 0.0 },
+        })
+        v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, style: edge }) { mut v =>
+            v.on_click(.SelectSettings { section })
+            v.row("tab_body", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, style: body }) { mut v =>
+                v.canvas_static("ico", ui.Size.new(14.0, 14.0), |mut c| {
+                    if icon_kind == 0u8 { draw_icon_sliders(mut c, icon_ink) } else { draw_icon_account(mut c, icon_ink) }
+                })
+                v.label_styled(label, lbl)
+            }
+        }
+        return
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(hex_col(0x242424u32)), radius: 5.0,
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 },
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.SelectSettings { section })
+        v.canvas_static("ico", ui.Size.new(14.0, 14.0), |mut c| {
+            if icon_kind == 0u8 { draw_icon_sliders(mut c, icon_ink) } else { draw_icon_account(mut c, icon_ink) }
+        })
+        v.label_styled(label, lbl)
     }
 }
 
 fn draw_settings_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
-    let st = modal_card_st(mut v)
-    let narrow = vw < 540.0
-    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 660.0) }, h: .Fixed { pt: card_h(vh, 600.0) }, gap: 12.0, style: st }) { mut v =>
-        modal_title_row(mut v, "Settings", "Saved automatically")
-        v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
-            section_label(mut v, "APPEARANCE")
-            let cs = settings_card_st(mut v)
-            v.col("appearance_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs }) { mut v =>
-                toggle_row(mut v, "set_ts", "Timestamps", narrow_desc(narrow, "Show HH:MM beside each message"), s.settings.timestamps, .ToggleSetting { which: SET_TIMESTAMPS })
-                inset_hairline(mut v, "sep_ts", 12.0)
-                toggle_row(mut v, "set_note", "Desktop notifications", narrow_desc(narrow, "Notify on highlights and mentions"), s.settings.notifications, .ToggleSetting { which: SET_NOTIFICATIONS })
-                inset_hairline(mut v, "sep_note", 12.0)
-                let font_row_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 7.0, right: 12.0, bottom: 7.0 } })
-                if narrow {
-                    v.col("font_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: font_row_st }) { mut v =>
-                        v.text("fl", "Chat font size", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                        font_size_segment(mut v, s.settings.font_pt)
-                    }
-                } else {
-                    v.row("font_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: font_row_st }) { mut v =>
-                        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                            v.text("fl", "Chat font size", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                            v.text("fd", "Text size for messages and the composer", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
-                        }
-                        font_size_segment(mut v, s.settings.font_pt)
+    let _ = (vw, vh)
+    let st = settings_modal_st(mut v)
+    // Fill + clamps so live window resize relayouts the dialog every frame instead of
+    // freezing at the fixed size it was drawn with.
+    v.col("card", ui.Box {
+        w: .Fill, h: .Fill,
+        min_w: 280.0, max_w: 980.0, min_h: 260.0, max_h: 760.0,
+        gap: 0.0, style: st,
+    }) { mut v =>
+        let card_bg = v.style(ui.Style { bg: .Some(col_root()), radius: 9.5 })
+        v.col("settings_card_body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: card_bg }) { mut v =>
+            let tabs_st = v.style(ui.Style {
+                pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 6.0 },
+            })
+            v.row("settings_tabs", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 4.0, align: .Center, style: tabs_st }) { mut v =>
+                settings_tab(mut v, "nav_general", "General", 0u8, s.settings_section != SETTINGS_ACCOUNT, SETTINGS_GENERAL)
+                settings_tab(mut v, "nav_account", "Account", 1u8, s.settings_section == SETTINGS_ACCOUNT, SETTINGS_ACCOUNT)
+                v.space()
+                modal_close_button(mut v, "close", .CloseModal)
+            }
+            let wrap_st = v.style(ui.Style {
+                pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 },
+            })
+            v.col("settings_panel_wrap", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: wrap_st }) { mut v =>
+                let panel_st = hex_panel_st(mut v)
+                v.col("settings_panel", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panel_st }) { mut v =>
+                    let panel_bg = v.style(ui.Style { bg: .Some(col_bg()), radius: 7.5 })
+                    v.col("settings_panel_body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panel_bg }) { mut v =>
+                        v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                            let page_st = v.style(ui.Style {
+                                pad: ui.Insets { left: 12.0, top: 20.0, right: 12.0, bottom: 24.0 },
+                            })
+                            v.col("settings_page", ui.Box { w: .Fill, h: .Hug, gap: 24.0, style: page_st }) { mut v =>
+                                if s.settings_section == SETTINGS_ACCOUNT {
+                                    draw_account_section(s, mut v)
+                                } else {
+                                    draw_general_settings(s, mut v)
+                                }
+                            }
+                        })
                     }
                 }
             }
-            section_label(mut v, "EMOTE PROVIDERS")
-            let cs2 = settings_card_st(mut v)
-            v.col("providers_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs2 }) { mut v =>
-                toggle_row(mut v, "set_tw", "Twitch emotes", narrow_desc(narrow, "Native Twitch emotes at 2x"), s.settings.provider_twitch, .ToggleSetting { which: SET_TWITCH })
-                inset_hairline(mut v, "sep_tw", 12.0)
-                toggle_row(mut v, "set_bt", "BetterTTV", narrow_desc(narrow, "Global and channel emotes"), s.settings.provider_bttv, .ToggleSetting { which: SET_BTTV })
-                inset_hairline(mut v, "sep_bt", 12.0)
-                toggle_row(mut v, "set_fz", "FrankerFaceZ", narrow_desc(narrow, "Global and channel emotes"), s.settings.provider_ffz, .ToggleSetting { which: SET_FFZ })
-                inset_hairline(mut v, "sep_fz", 12.0)
-                toggle_row(mut v, "set_sv", "7TV", narrow_desc(narrow, "Global and channel emotes"), s.settings.provider_stv, .ToggleSetting { which: SET_STV })
-            }
-            section_label(mut v, "SIGNAL")
-            let cs3 = settings_card_st(mut v)
-            v.col("signal_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs3 }) { mut v =>
-                let sig_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } })
-                v.col("hl_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: sig_pad }) { mut v =>
-                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                        v.text("hl", "Highlight keywords", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                        if !narrow {
-                            v.text("hld", "Comma separated · mentions of your login are always highlighted", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
-                        }
-                    }
-                    let fst = input_style_card(mut v, 30.0)
-                    v.row("hl_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                        v.text_field("hl_field", "Highlight keywords", s.highlight_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: fst }, |move change| .FieldChanged { which: FIELD_HIGHLIGHT, change })
-                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ApplyHighlights)
-                        chip(mut v, "hl_apply", "Apply", 1u8, .ApplyHighlights)
-                    }
-                }
-                inset_hairline(mut v, "sep_hl", 12.0)
-                v.col("ig_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } }) }) { mut v =>
-                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                        v.text("ig", "Ignored users", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                        if !narrow {
-                            v.text("igd", "Comma separated logins · their messages are hidden", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
-                        }
-                    }
-                    v.row("ig_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                        v.text_field("ig_field", "Ignored logins", s.ignore_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: input_style_card(mut v, 30.0) }, |move change| .FieldChanged { which: FIELD_IGNORE, change })
-                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ApplyIgnores)
-                        chip(mut v, "ig_apply", "Apply", 1u8, .ApplyIgnores)
-                    }
-                }
-            }
-            if s.settings_msg.len > 0u64 {
-                v.text("settings_msg", s.settings_msg.clone(), v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_muted()), pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
-            }
-            section_label(mut v, "BACKUP")
-            let cs4 = settings_card_st(mut v)
-            v.col("backup_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs4 }) { mut v =>
-                let bk_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } })
-                v.row("backup_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: bk_pad }) { mut v =>
-                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                        v.text("t", "Settings & layout", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                        if !narrow {
-                            v.text("d", "~/.config/blood-chat · settings.json, layout.json, account.json", v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
-                        }
-                    }
-                    chip(mut v, "export_btn", "Export…", 1u8, .ExportSettings)
-                    chip(mut v, "import_btn", "Import…", 1u8, .ImportSettings)
-                }
-            }
-        })
+        }
     }
 }
 
-fn draw_account_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
-    let st = modal_card_st(mut v)
-    let _ = vh
-    let narrow = vw < 500.0
-    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 540.0) }, h: .Hug, gap: 10.0, style: st }) { mut v =>
-        modal_title_row(mut v, "Account", "Twitch")
-        let intro = "Reading is anonymous. Sign in to send messages."
-        v.text("intro", intro, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_muted()) }))
-        if s.account_login.len > 0u64 {
-            let signed: str = "Signed in as @"
-            signed.push(s.account_login.clone())
-            let signed_st = v.style(ui.Style {
-                bg: .Some(col_surface()), radius: 8.0,
-                border_w: 0.5, border: .Some(col_border()), pad: ui.Insets.all(10.0),
-            })
-            v.row("signed_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: signed_st }) { mut v =>
-                let dot_st = v.style(ui.Style { bg: .Some(col_success()), radius: 4.0 })
-                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_st })
-                v.text("who", signed, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
-                v.space()
-                chip(mut v, "signout", "Sign out", 3u8, .AccountSignOut)
+fn draw_general_settings(s: AppState, mut v: ui.View<Msg>) {
+    v.col("appearance_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        section_label(mut v, "Appearance")
+        let cs = hex_card_st(mut v)
+        v.col("appearance_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs }) { mut v =>
+            let cin = hex_card_inner_st(mut v)
+            v.col("appearance_card_in", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cin }) { mut v =>
+                hex_toggle_row(mut v, "set_ts", "Timestamps", "Show HH:MM beside each message", s.settings.timestamps, .ToggleSetting { which: SET_TIMESTAMPS })
+                hex_hairline(mut v, "sep_ts")
+                hex_toggle_row(mut v, "set_note", "Desktop notifications", "Notify on highlights and mentions", s.settings.notifications, .ToggleSetting { which: SET_NOTIFICATIONS })
+                hex_hairline(mut v, "sep_note")
+                let row_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 } })
+                v.row("font_row", ui.Box { w: .Fill, h: .Hug, min_h: 60.0, gap: 16.0, align: .Center, style: row_st }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("fl", "Chat font size", v.style(ui.Style { font: hex_ui(), color: .Some(col_text()) }))
+                        v.text("fd", "Text size for messages and the composer · 11–18 pt", v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
+                    }
+                    hex_font_size_field(mut v, s)
+                }
             }
         }
-        field_label(mut v, "TWITCH CLIENT ID")
-        v.text_field("client_id_field", "Twitch client ID", s.client_id_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: input_style(mut v, 32.0) }, |move change| .FieldChanged { which: FIELD_CLIENT, change })
-        if s.auth_waiting {
-            let dev_st = v.style(ui.Style {
-                bg: .Some(col_surface()), radius: 8.0,
-                border_w: 0.5, border: .Some(col_border()), pad: ui.Insets.all(12.0),
-            })
-            v.col("device_box", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: dev_st }, |mut v| {
-                v.text("dl", "Go to twitch.tv/activate and enter this code", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_muted()) }))
-                if narrow {
-                    v.col("code_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                        v.text("code", s.device_code.clone(), v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD), color: .Some(col_accent_soft()) }))
-                        chip(mut v, "open_activate", "Open activation page", 2u8, .OpenAuthUrl)
+    }
+    v.col("providers_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        section_label(mut v, "Emote providers")
+        let cs2 = hex_card_st(mut v)
+        v.col("providers_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs2 }) { mut v =>
+            let cin2 = hex_card_inner_st(mut v)
+            v.col("providers_card_in", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cin2 }) { mut v =>
+                hex_toggle_row(mut v, "set_tw", "Twitch emotes", "Native Twitch emotes at 2x", s.settings.provider_twitch, .ToggleSetting { which: SET_TWITCH })
+                hex_hairline(mut v, "sep_tw")
+                hex_toggle_row(mut v, "set_bt", "BetterTTV", "Global and channel emotes", s.settings.provider_bttv, .ToggleSetting { which: SET_BTTV })
+                hex_hairline(mut v, "sep_bt")
+                hex_toggle_row(mut v, "set_fz", "FrankerFaceZ", "Global and channel emotes", s.settings.provider_ffz, .ToggleSetting { which: SET_FFZ })
+                hex_hairline(mut v, "sep_fz")
+                hex_toggle_row(mut v, "set_sv", "7TV", "Global and channel emotes", s.settings.provider_stv, .ToggleSetting { which: SET_STV })
+            }
+        }
+    }
+    v.col("signal_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        section_label(mut v, "Signal")
+        let cs3 = hex_card_st(mut v)
+        v.col("signal_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs3 }) { mut v =>
+            let cin3 = hex_card_inner_st(mut v)
+            v.col("signal_card_in", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cin3 }) { mut v =>
+                let sig_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 12.0 } })
+                v.col("hl_block", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: sig_pad }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("hl", "Highlight keywords", v.style(ui.Style { font: hex_ui(), color: .Some(col_text()) }))
+                        v.text("hld", "Comma separated · mentions of your login are always highlighted", v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
                     }
+                    v.row("hl_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        let edge = hex_edge_st(mut v, 6.0, hex_edge_top(), hex_edge_bottom())
+                        v.col("hl_field_edge", ui.Box { w: .Fill, h: .Hug, style: edge }) { mut v =>
+                            let fst = hex_field_style(mut v, s, s.highlight_input.value.len)
+                            v.text_field("hl_field", "Highlight keywords", s.highlight_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, font: .Some(hex_ui_compact()), style: fst }, |move change| .FieldChanged { which: FIELD_HIGHLIGHT, change })
+                            reset_blink_on_focus(mut v)
+                        }
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ApplyHighlights)
+                        hex_button(mut v, "hl_apply", "Apply", 1u8, true, .ApplyHighlights)
+                    }
+                }
+                hex_hairline(mut v, "sep_hl")
+                let ig_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 12.0 } })
+                v.col("ig_block", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: ig_pad }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("ig", "Ignored users", v.style(ui.Style { font: hex_ui(), color: .Some(col_text()) }))
+                        v.text("igd", "Comma separated logins · their messages are hidden", v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
+                    }
+                    v.row("ig_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        let edge = hex_edge_st(mut v, 6.0, hex_edge_top(), hex_edge_bottom())
+                        v.col("ig_field_edge", ui.Box { w: .Fill, h: .Hug, style: edge }) { mut v =>
+                            v.text_field("ig_field", "Ignored logins", s.ignore_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, font: .Some(hex_ui_compact()), style: hex_field_style(mut v, s, s.ignore_input.value.len) }, |move change| .FieldChanged { which: FIELD_IGNORE, change })
+                            reset_blink_on_focus(mut v)
+                        }
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ApplyIgnores)
+                        hex_button(mut v, "ig_apply", "Apply", 1u8, true, .ApplyIgnores)
+                    }
+                }
+            }
+        }
+        if s.settings_msg.len > 0u64 {
+            v.text("settings_msg", s.settings_msg.clone(), v.style(ui.Style {
+                font: hex_description_font(), color: .Some(col_muted()),
+                pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 },
+            }))
+        }
+    }
+    v.col("backup_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        section_label(mut v, "Backup")
+        let cs4 = hex_card_st(mut v)
+        v.col("backup_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs4 }) { mut v =>
+            let cin4 = hex_card_inner_st(mut v)
+            v.col("backup_card_in", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cin4 }) { mut v =>
+                let bk_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 } })
+                v.row("backup_row", ui.Box { w: .Fill, h: .Hug, min_h: 56.0, gap: 16.0, align: .Center, style: bk_st }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("t", "Settings & layout", v.style(ui.Style { font: hex_ui(), color: .Some(col_text()) }))
+                        v.text("d", "~/.config/blood-chat · settings.json, layout.json, account.json", v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
+                    }
+                    v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        hex_button(mut v, "export_btn", "Export…", 1u8, true, .ExportSettings)
+                        hex_button(mut v, "import_btn", "Import…", 1u8, true, .ImportSettings)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_account_section(s: AppState, mut v: ui.View<Msg>) {
+    // The action row is 24 pt (small button height), then the same 8 pt gap as the
+    // general settings rhythm so the button never touches the card below it.
+    v.col("account_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        let head_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 0.0 } })
+        v.row("acct_head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Start, style: head_st }) { mut v =>
+            v.text("title", "Twitch accounts", v.style(ui.Style { font: hex_section_font(), color: .Some(col_muted()) }))
+            v.space()
+            if s.accounts.len() > 0u64 && !s.auth_waiting {
+                hex_button(mut v, "add_account", "Add account", 1u8, true, .AccountSignIn)
+            }
+        }
+        let cs = hex_card_st(mut v)
+        v.col("account_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cs }) { mut v =>
+            let cin = hex_card_inner_st(mut v)
+            v.col("account_card_in", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: cin }) { mut v =>
+            let main_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 } })
+            if s.accounts.len() == 0u64 && !s.auth_waiting {
+                v.col("signin_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: main_st }) { mut v =>
+                    v.row("signin_copy_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                        let av_st = v.style(ui.Style {
+                            bg: .Some(col_raised()), radius: 14.0,
+                            border_w: 0.5, border: .Some(col_border()),
+                        })
+                        v.col("av", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: av_st }) { mut v =>
+                            v.canvas_static("ico", ui.Size.new(14.0, 14.0), |mut c| draw_icon_account(mut c, col_muted()))
+                        }
+                        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text("t", "Twitch account", v.style(ui.Style { font: hex_ui(), color: .Some(col_text()) }))
+                            v.text("d", "Not signed in", v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
+                        }
+                    }
+                    hex_button(mut v, "signin_tw", "Sign in with Twitch", 0u8, false, .AccountSignIn)
+                }
+            }
+            for i in 0..s.accounts.len() {
+                let acc = s.accounts[i]
+                let active = std.text.ascii_lower_str(acc.login.clone()) == std.text.ascii_lower_str(s.active_login.clone())
+                if i > 0u64 {
+                    let sep_key: str = "acct_sep_"
+                    sep_key.push_u64(i)
+                    hex_hairline(mut v, sep_key)
+                }
+                let row_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear()),
+                    hover_bg: .Some(if active { ui.Color.clear() } else { col_surface() }),
+                    radius: 0.0,
+                    pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 },
+                })
+                v.row_ix(2000u64 + i, ui.Box { w: .Fill, h: .Hug, min_h: 56.0, gap: 12.0, align: .Center, style: row_st }) { mut v =>
+                    if !active { v.on_click(.AccountSelect { login: acc.login.clone() }) }
+                    let av_st = v.style(ui.Style {
+                        bg: .Some(if active { ui.Color.over_srgb(col_raised(), col_success(), 0.14) } else { col_raised() }),
+                        radius: 14.0, border_w: 0.5,
+                        border: .Some(if active { ui.Color.over_srgb(col_border_strong(), col_success(), 0.35) } else { col_border() }),
+                    })
+                    let initial: str = if acc.login.len > 0u64 { acc.login[0u64..1u64].clone() } else { "?" }
+                    v.col("av", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: av_st }) { mut v =>
+                        v.text("initial", initial, v.style(ui.Style { font: hex_font(13.0, FACE_INTER_530, 16.0, 0.0), color: .Some(if active { col_success() } else { col_muted() }) }))
+                    }
+                    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("who", display_name_for(s, acc.login.clone()), v.style(ui.Style { font: hex_ui(), color: .Some(col_text()) }))
+                        v.text("state", if active { "Active sender" } else { "Signed in" }, v.style(ui.Style { font: hex_description_font(), color: .Some(if active { col_success() } else { col_muted() }) }))
+                    }
+                    v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        if !active {
+                            let use_key: str = "acct_use_"
+                            use_key.push_u64(i)
+                            hex_button(mut v, use_key, "Use", 1u8, true, .AccountSelect { login: acc.login.clone() })
+                        }
+                        let out_key: str = "acct_out_"
+                        out_key.push_u64(i)
+                        hex_button(mut v, out_key, "Sign out", 2u8, true, .AccountSignOut { login: acc.login.clone() })
+                    }
+                }
+            }
+            if s.auth_waiting {
+                if s.accounts.len() > 0u64 { hex_hairline(mut v, "acct_sep_auth") }
+                let dev_st = v.style(ui.Style {
+                    pad: ui.Insets.all(14.0),
+                })
+                if s.device_code.len > 0u64 {
+                    v.col("device_box", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: dev_st }, |mut v| {
+                        v.text("dl", "Go to twitch.tv/activate and enter this code", v.style(ui.Style { font: hex_description_font(), color: .Some(col_muted()) }))
+                        v.col("code_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                            v.text("code", s.device_code.clone(), v.style(ui.Style { font: hex_font(24.0, FACE_INTER_530, 28.0, 0.0), color: .Some(col_accent_soft()) }))
+                            hex_button(mut v, "open_activate", "Open activation page", 0u8, false, .OpenAuthUrl)
+                        }
+                    })
                 } else {
-                    v.row("code_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        v.text("code", s.device_code.clone(), v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD), color: .Some(col_accent_soft()) }))
-                        v.space()
-                        chip(mut v, "open_activate", "Open activation page", 2u8, .OpenAuthUrl)
+                    v.col("browser_box", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: main_st }) { mut v =>
+                        v.text("wait", "Finish signing in with Twitch in your browser.", v.style(ui.Style { font: hex_ui(), color: .Some(col_muted()) }))
+                        hex_button(mut v, "open_browser", "Open browser again", 1u8, true, .OpenAuthUrl)
                     }
                 }
-            })
-        } else {
-            v.row("signin_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                chip(mut v, "signin_tw", "Sign in with Twitch", 2u8, .AccountSignIn)
-                if !narrow {
-                    let hint = "Opens Twitch in your browser with a short code."
-                    v.text("hint", hint, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
-                }
             }
-        }
-        v.row("divider", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            let line_st = v.style(ui.Style { bg: .Some(col_border_muted()) })
-            v.rect("l", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
-            v.text("t", "OR PASTE A TOKEN", v.style(ui.Style { font: caps_font(), color: .Some(col_dim()) }))
-            v.rect("r", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
-        }
-        v.text_field("token_field", "Access token", s.token_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: input_style(mut v, 32.0) }, |move change| .FieldChanged { which: FIELD_TOKEN, change })
-        v.row("token_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            chip(mut v, "use_token", "Use token", 1u8, .AccountUseToken)
-            if !narrow {
-                let hint = "Needs chat:read and chat:edit · stored with 0600 permissions."
-                v.text("hint", hint, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+            if s.account_msg.len > 0u64 {
+                v.text("acct_msg", s.account_msg.clone(), v.style(ui.Style {
+                    font: hex_description_font(), color: .Some(col_muted()),
+                    pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 },
+                }))
             }
-        }
-        if s.account_msg.len > 0u64 {
-            v.text("acct_msg", s.account_msg.clone(), v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_accent_soft()) }))
+            }
         }
     }
 }
@@ -1031,7 +2743,8 @@ fn draw_search_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     let st = modal_card_st(mut v)
     v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 680.0) }, h: .Fixed { pt: card_h(vh, 560.0) }, gap: 10.0, style: st }) { mut v =>
         modal_title_row(mut v, "Search chat", "Across every channel in this session")
-        v.text_field("search_field", "Search messages", s.search_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, font: .Some(ui.Font.sized(12.5, ui.FACE_REGULAR)), style: input_style(mut v, 34.0) }, |move change| .FieldChanged { which: FIELD_SEARCH, change })
+        v.text_field("search_field", "Search messages", s.search_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: INPUT_H }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: modal_input_style(mut v, s, s.search_input.value.len) }, |move change| .FieldChanged { which: FIELD_SEARCH, change })
+        reset_blink_on_focus(mut v)
         let count_line: str = if s.search_query.len == 0u64 { "Type to search every channel you've joined.".clone() } else if s.search_results.len() == 0u64 { "No messages matched.".clone() } else { cat2(fmt_usize(s.search_results.len()), " matches · click one to jump to its channel") }
         v.text("count", count_line, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()), pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }))
         if s.search_results.len() > 0u64 {
@@ -1045,8 +2758,7 @@ fn draw_search_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                     })
                     v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: row_st }) { mut v =>
                         v.on_click(.SearchJump { channel: h.channel.clone(), seq: h.seq })
-                        let meta: str = "#"
-                        meta.push(h.channel.clone())
+                        let meta: str = display_name_for(s, h.channel.clone())
                         meta.push("  ·  ")
                         meta.push(h.time.clone())
                         meta.push("  ·  ")
@@ -1062,23 +2774,26 @@ fn draw_search_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
 
 fn draw_picker_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     let st = modal_card_st(mut v)
-    let title = if s.picker_new_tab { "New tab" } else { "Split view" }
-    let sub = if s.picker_new_tab { "Join or pick a channel" } else { "Pick a second channel" }
-    let cur = active_channel(s)
+    let retarget = s.picker_retarget
+    let title = if retarget { "Change channel" } else if s.picker_new_tab { "New tab" } else { "Split view" }
+    let sub = if retarget { "Pick a channel for this pane" } else if s.picker_new_tab { "Join or pick a channel" } else { "Pick a second channel" }
+    let placeholder = if retarget { "Channel name" } else { "Join channel" }
+    let section = if retarget { "POINT PANE TO" } else if s.picker_new_tab { "JOINED CHANNELS" } else { "ADD TO THIS TAB" }
+    let cur = if retarget {
+        if s.picker_target_tab < s.tabs.len() && s.picker_target_pane < s.tabs[s.picker_target_tab].panes.len() {
+            s.tabs[s.picker_target_tab].panes[s.picker_target_pane].channel.clone()
+        } else { "" }
+    } else { active_channel(s) }
     v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 400.0) }, h: .Fixed { pt: card_h(vh, 420.0) }, gap: 10.0, style: st }) { mut v =>
         modal_title_row(mut v, title, sub)
-        let input_st = v.style(ui.Style {
-            bg: .Some(col_surface()), hover_bg: .Some(col_raised()), radius: 6.0,
-            border_w: 0.5, border: .Some(col_border()), hover_border: .Some(col_border_strong()),
-            color: .Some(col_text()),
-            font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0),
-        })
-        v.row("join_row", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center }) { mut v =>
-            v.text_field("join_input", "Join channel", s.join_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR)), style: input_st }, |move change| .FieldChanged { which: FIELD_JOIN, change })
+        let input_st = modal_input_style(mut v, s, s.join_input.value.len)
+        v.row("join_row", ui.Box { w: .Fill, h: .Fixed { pt: INPUT_H }, gap: 6.0, align: .Center }) { mut v =>
+            v.text_field("join_input", placeholder, s.join_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: INPUT_H }, font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: input_st }, |move change| .FieldChanged { which: FIELD_JOIN, change })
+            reset_blink_on_focus(mut v)
             v.on_key(ui.KeyIn.Enter, ui.Mods {}, .JoinInputSubmit)
             chip(mut v, "join_btn", "Join", 2u8, .JoinButton)
         }
-        section_label(mut v, if s.picker_new_tab { "JOINED CHANNELS" } else { "ADD TO THIS TAB" })
+        section_label(mut v, section)
         v.scroll("picker_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
             for i in 0..s.joined.len() {
                 let ch = s.joined[i].clone()
@@ -1091,8 +2806,7 @@ fn draw_picker_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                 })
                 v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(.PickChannel { channel: ch.clone() })
-                    v.icon("hash", "number", ui.Size.new(11.0, 11.0), icon_spec(col_accent()))
-                    v.text("name", ch.clone(), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+                    v.text("name", display_name_for(s, ch.clone()), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_text()) }))
                     v.space()
                     v.icon("chev", "chevron.right", ui.Size.new(10.0, 10.0), icon_spec(col_faint()))
                 }
@@ -1101,50 +2815,208 @@ fn draw_picker_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     }
 }
 
+const EMOTE_GRID_GAP: f32 = 3.0
+
+fn clip_emote_code(text: str, max_bytes: u64) -> str {
+    if text.len <= max_bytes { return text.clone() }
+    let cut = text.floor_char_boundary(max_bytes)
+    let out = text[0u64..cut].clone()
+    out.push("…")
+    out
+}
+
+fn draw_emote_tile(s: AppState, mut v: ui.View<Msg>, it: PickerItem, c: u64, cell_w: f32, emoji: bool) {
+    let cell_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(col_raised()), radius: 6.0,
+        border_w: 0.5, border: .Some(ui.Color.clear()), hover_border: .Some(col_border_strong()),
+    })
+    let ins: str = if emoji { it.code.clone() } else { cat2(it.code.clone(), " ") }
+    v.col_ix(c, ui.Box { w: .Fixed { pt: cell_w }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: cell_st }) { mut v =>
+        v.on_click(.InsertEmote { text: ins })
+        if emoji {
+            v.text("big", it.code.clone(), v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_REGULAR), color: .Some(col_text()) }))
+        } else if it.url.len > 0u64 {
+            let img = emote_frame_id(s, it.url.clone())
+            if img.is_none() {
+                v.text("fb", clip_emote_code(it.code.clone(), 10u64), v.style(ui.Style { font: ui.Font.sized(8.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
+            } else {
+                v.image("img", fit_image_size(s, it.url.clone(), 28.0), img)
+            }
+        } else {
+            v.text("big", it.code.clone(), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_text()) }))
+        }
+    }
+}
+
+fn draw_emote_grid(s: AppState, mut v: ui.View<Msg>, indices: Vec<u64>, cols: u64, cell_w: f32, emoji: bool) {
+    let rows = (indices.len() + cols - 1u64) / cols
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: EMOTE_GRID_GAP, align: .Start }, |mut v| {
+            for c in 0..cols {
+                let pos = r * cols + c
+                if pos >= indices.len() { break }
+                let idx = indices[pos]
+                let it = s.picker_items[idx]
+                draw_emote_tile(s, mut v, it, c, cell_w, emoji)
+            }
+        })
+    }
+}
+
+fn emote_tab<M>(mut v: ui.View<M>, key: str, label: str, active: bool, move msg: M) {
+    let base = if active { col_raised() } else { ui.Color.clear() }
+    let hover = if active { ui.Color.over_srgb(col_raised(), col_text(), 0.05) } else { ui.Color.from_rgb(0xffffff, 1.0).with_alpha(0.022) }
+    let st = v.style(ui.Style {
+        bg: .Some(base), hover_bg: .Some(hover), radius: 5.0,
+        border_w: if active { 0.5 } else { 0.0 }, border: .Some(col_border()),
+        hover_border: .Some(col_border()),
+    })
+    let txt_col = if active { col_text() } else { col_muted() }
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("lbl", label, v.style(ui.Style { font: ui.Font.sized(10.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(txt_col) }))
+    }
+}
+
+fn draw_emote_section(s: AppState, mut v: ui.View<Msg>, key: str, title: str, scope: u8, provider: u8, q: str, cols: u64, cell_w: f32, emoji: bool) -> u64 {
+    let idxs: Vec<u64> = []
+    for i in 0..s.picker_items.len() {
+        let it = s.picker_items[i]
+        if it.scope != scope || it.provider != provider { continue }
+        let keep = if q.len == 0u64 {
+            true
+        } else {
+            let hay = std.text.ascii_lower_str(cat2(cat2(it.label.clone(), " "), it.code.clone()))
+            hay.contains(q.clone())
+        }
+        if keep { idxs.push(i) }
+    }
+    let count = idxs.len()
+    if count == 0u64 { return 0u64 }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+        if title.len > 0u64 {
+            v.col("head", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+                v.text("t", title, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(col_muted()) }))
+            })
+        }
+        draw_emote_grid(s, mut v, idxs, cols, cell_w, emoji)
+    })
+    count
+}
+
 fn draw_emote_modal(s: AppState, mut v: ui.View<Msg>, vw: f32, vh: f32) {
-    let st = modal_card_st(mut v)
-    let sub: str = "#"
-    sub.push(s.picker_channel.clone())
-    v.col("card", ui.Box { w: .Fixed { pt: card_w(vw, 560.0) }, h: .Fixed { pt: card_h(vh, 500.0) }, gap: 10.0, style: st }) { mut v =>
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: true,
+        bg: .Some(col_bg()), radius: 10.0,
+        border_w: 0.5, border: .Some(col_border_strong()),
+        shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.45,
+        pad: ui.Insets.all(12.0),
+    })
+    let card_width = card_w(vw, 600.0)
+    let inner_w = card_width - 24.0
+    let gap: f32 = EMOTE_GRID_GAP
+    let cols: u64 = if inner_w < 200.0 { 3u64 } else if inner_w < 300.0 { 5u64 } else if inner_w < 400.0 { 7u64 } else if inner_w < 500.0 { 9u64 } else { 11u64 }
+    let cell_w = (inner_w - gap * (cols.to_f32() - 1.0)) / cols.to_f32()
+    let q = std.text.ascii_lower_str(std.text.trim(s.picker_input.value.clone()))
+    let match_total = 0u64
+    if q.len > 0u64 {
+        for i in 0..s.picker_items.len() {
+            let it = s.picker_items[i]
+            let hay = std.text.ascii_lower_str(cat2(cat2(it.label.clone(), " "), it.code.clone()))
+            if hay.contains(q.clone()) { match_total += 1u64 }
+        }
+    }
+    let sub: str = if s.picker_channel.len > 0u64 {
+        let t: str = "Insert into #"
+        t.push(display_name_for(s, s.picker_channel.clone()))
+        if q.len > 0u64 {
+            t.push("  ·  ")
+            t.push(fmt_usize(match_total))
+            t.push(" matches")
+        }
+        t
+    } else if q.len > 0u64 {
+        cat2(fmt_usize(match_total), " matches")
+    } else {
+        "Insert into your message".clone()
+    }
+    v.col("card", ui.Box { w: .Fixed { pt: card_width }, h: .Fixed { pt: card_h(vh, 480.0) }, gap: 8.0, style: st }) { mut v =>
         modal_title_row(mut v, "Emotes", sub)
+        v.text_field("emote_search_field", "Search all emotes...", s.picker_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: INPUT_H }, font: .Some(ui.Font.sized(12.5, ui.FACE_REGULAR)), style: modal_input_style(mut v, s, s.picker_input.value.len) }, |move change| .FieldChanged { which: FIELD_PICKER, change })
+        reset_blink_on_focus(mut v)
         if s.picker_items.len() == 0u64 {
-            v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-                v.text("t", "No emotes loaded yet.", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+            v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, justify: .Center }, |mut v| {
+                v.text("glyph", "🙂", v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                v.text("t", "No emotes loaded yet", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
+                v.text("d", "Join a channel or enable providers in Settings.", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
             })
         } else {
-            let cols: u64 = if vw < 400.0 { 3u64 } else if vw < 466.0 { 4u64 } else if vw < 620.0 { 5u64 } else { 6u64 }
-            let rows = (s.picker_items.len() + cols - 1u64) / cols
-            v.scroll("emote_scroll", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
-                for r in 0..rows {
-                    v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                        for c in 0..cols {
-                            let idx = r * cols + c
-                            if idx >= s.picker_items.len() { break }
-                            let it = s.picker_items[idx]
-                            let cell_st = v.style(ui.Style {
-                                bg: .Some(ui.Color.clear()), hover_bg: .Some(col_surface()), radius: 6.0,
-                                border_w: 0.5, border: .Some(ui.Color.clear()), hover_border: .Some(col_border()),
-                                pad: ui.Insets.xy(3.0, 4.0),
-                            })
-                            v.col_ix(c, ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 62.0 }, gap: 2.0, align: .Center, justify: .Center, style: cell_st }) { mut v =>
-                                let ins: str = if it.url.len > 0u64 { cat2(it.code.clone(), " ") } else { it.code.clone() }
-                                v.on_click(.InsertEmote { text: ins })
-                                if it.url.len > 0u64 {
-                                    let img = emote_frame_id(s, it.url.clone())
-                                    if img.is_none() {
-                                        v.text("fb", "…", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(col_dim()) }))
-                                    } else {
-                                        v.image("img", ui.Size.new(28.0, 28.0), img)
-                                    }
-                                } else {
-                                    v.text("big", it.code.clone(), v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_REGULAR), color: .Some(col_text()) }))
-                                }
-                                let mut_lbl = it.label.clone()
-                                if mut_lbl.len > 12u64 { mut_lbl = mut_lbl[0u64..12u64].clone() }
-                                v.text("lbl", mut_lbl, v.style(ui.Style { font: ui.Font.sized(8.5, ui.FACE_MEDIUM), color: .Some(col_dim()) }))
-                            }
-                        }
-                    })
+            if q.len == 0u64 {
+                let seg_st = v.style(ui.Style {
+                    bg: .Some(col_surface()), radius: 7.0,
+                    border_w: 0.5, border: .Some(col_border()),
+                    pad: ui.Insets.all(2.0),
+                })
+                v.row("emote_tabs", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center, style: seg_st }) { mut v =>
+                    emote_tab(mut v, "tab_subs", "Subs", s.picker_tab == PICKER_SCOPE_SUBS, .SetPickerTab { tab: PICKER_SCOPE_SUBS })
+                    emote_tab(mut v, "tab_ch", "Channel", s.picker_tab == PICKER_SCOPE_CHANNEL, .SetPickerTab { tab: PICKER_SCOPE_CHANNEL })
+                    emote_tab(mut v, "tab_gl", "Global", s.picker_tab == PICKER_SCOPE_GLOBAL, .SetPickerTab { tab: PICKER_SCOPE_GLOBAL })
+                    emote_tab(mut v, "tab_em", "Emojis", s.picker_tab == PICKER_SCOPE_EMOJI, .SetPickerTab { tab: PICKER_SCOPE_EMOJI })
+                }
+            }
+            let scroll_key: str = "emote_scroll_"
+            scroll_key.push_u64(if q.len > 0u64 { 100u64 } else { s.picker_tab.to_u64() })
+            v.scroll(scroll_key, ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+                if q.len > 0u64 {
+                    let total = 0u64
+                    total += draw_emote_section(s, mut v, "s_subs", "Twitch", PICKER_SCOPE_SUBS, PROV_TWITCH, q.clone(), cols, cell_w, false)
+                    total += draw_emote_section(s, mut v, "s_bttv_g", "BetterTTV (Global)", PICKER_SCOPE_GLOBAL, PROV_BTTV, q.clone(), cols, cell_w, false)
+                    total += draw_emote_section(s, mut v, "s_ffz_g", "FrankerFaceZ (Global)", PICKER_SCOPE_GLOBAL, PROV_FFZ, q.clone(), cols, cell_w, false)
+                    total += draw_emote_section(s, mut v, "s_stv_g", "7TV (Global)", PICKER_SCOPE_GLOBAL, PROV_STV, q.clone(), cols, cell_w, false)
+                    total += draw_emote_section(s, mut v, "s_tw_g", "Twitch (Global)", PICKER_SCOPE_GLOBAL, PROV_TWITCH, q.clone(), cols, cell_w, false)
+                    total += draw_emote_section(s, mut v, "s_bttv_c", "BetterTTV (Channel)", PICKER_SCOPE_CHANNEL, PROV_BTTV, q.clone(), cols, cell_w, false)
+                    total += draw_emote_section(s, mut v, "s_ffz_c", "FrankerFaceZ (Channel)", PICKER_SCOPE_CHANNEL, PROV_FFZ, q.clone(), cols, cell_w, false)
+                    total += draw_emote_section(s, mut v, "s_stv_c", "7TV (Channel)", PICKER_SCOPE_CHANNEL, PROV_STV, q.clone(), cols, cell_w, false)
+                    total += draw_emote_section(s, mut v, "s_em", "Emojis", PICKER_SCOPE_EMOJI, PICKER_PROVIDER_EMOJI, q.clone(), cols, cell_w, true)
+                    if total == 0u64 {
+                        v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center, justify: .Center }.with_pad_all(28.0), |mut v| {
+                            v.text("t", "No matches", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(col_text()) }))
+                            let d: str = "Nothing matches \""
+                            d.push(s.picker_input.value.clone())
+                            d.push("\"")
+                            v.text("d", d, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                        })
+                    }
+                } else if s.picker_tab == PICKER_SCOPE_SUBS {
+                    let shown = draw_emote_section(s, mut v, "sec_subs", "", PICKER_SCOPE_SUBS, PROV_TWITCH, q.clone(), cols, cell_w, false)
+                    if shown == 0u64 {
+                        v.col("empty", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center }.with_pad_all(28.0), |mut v| {
+                            v.text("t", "No subscription emotes available", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                        })
+                    }
+                } else if s.picker_tab == PICKER_SCOPE_CHANNEL {
+                    let total = 0u64
+                    if s.settings.provider_bttv { total += draw_emote_section(s, mut v, "sec_bttv_c", "BetterTTV", PICKER_SCOPE_CHANNEL, PROV_BTTV, q.clone(), cols, cell_w, false) }
+                    if s.settings.provider_ffz { total += draw_emote_section(s, mut v, "sec_ffz_c", "FrankerFaceZ", PICKER_SCOPE_CHANNEL, PROV_FFZ, q.clone(), cols, cell_w, false) }
+                    if s.settings.provider_stv { total += draw_emote_section(s, mut v, "sec_stv_c", "7TV", PICKER_SCOPE_CHANNEL, PROV_STV, q.clone(), cols, cell_w, false) }
+                    if total == 0u64 {
+                        v.col("empty", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center }.with_pad_all(28.0), |mut v| {
+                            v.text("t", "No emotes available", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                        })
+                    }
+                } else if s.picker_tab == PICKER_SCOPE_GLOBAL {
+                    let total = 0u64
+                    if s.settings.provider_bttv { total += draw_emote_section(s, mut v, "sec_bttv_g", "BetterTTV", PICKER_SCOPE_GLOBAL, PROV_BTTV, q.clone(), cols, cell_w, false) }
+                    if s.settings.provider_ffz { total += draw_emote_section(s, mut v, "sec_ffz_g", "FrankerFaceZ", PICKER_SCOPE_GLOBAL, PROV_FFZ, q.clone(), cols, cell_w, false) }
+                    if s.settings.provider_stv { total += draw_emote_section(s, mut v, "sec_stv_g", "7TV", PICKER_SCOPE_GLOBAL, PROV_STV, q.clone(), cols, cell_w, false) }
+                    if s.settings.provider_twitch { total += draw_emote_section(s, mut v, "sec_tw_g", "Twitch", PICKER_SCOPE_GLOBAL, PROV_TWITCH, q.clone(), cols, cell_w, false) }
+                    if total == 0u64 {
+                        v.col("empty", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center }.with_pad_all(28.0), |mut v| {
+                            v.text("t", "No emotes available", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(col_dim()) }))
+                        })
+                    }
+                } else {
+                    let _ = draw_emote_section(s, mut v, "sec_em", "", PICKER_SCOPE_EMOJI, PICKER_PROVIDER_EMOJI, q.clone(), cols, cell_w, true)
                 }
             })
         }

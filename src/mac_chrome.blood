@@ -1,0 +1,13 @@
+namespace blood_chat
+
+/// Native macOS window chrome adjustments for the custom title strip.
+shareable extern service MacChrome {
+    fn align_traffic_lights(center_from_top: f32) = "bc_mac_align_traffic_lights"
+    fn focus_app() = "bc_mac_focus_app"
+    fn window_size() -> u64 = "bc_mac_window_size"
+    fn window_frame_x() -> f32 = "bc_mac_window_frame_x"
+    fn window_frame_y() -> f32 = "bc_mac_window_frame_y"
+    fn window_top_left_x() -> f32 = "bc_mac_window_top_left_x"
+    fn window_top_left_y() -> f32 = "bc_mac_window_top_left_y"
+    fn window_hover_ok() -> u32 = "bc_mac_window_hover_ok"
+}

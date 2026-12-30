@@ -16,6 +16,10 @@ fn account_file() -> str needs { std.sys.Env } {
     cat2(config_dir(), "/account.json")
 }
 
+fn window_file() -> str needs { std.sys.Env } {
+    cat2(config_dir(), "/window.json")
+}
+
 fn logs_dir() -> str needs { std.sys.Env } {
     cat2(data_dir(), "/logs")
 }
@@ -34,11 +38,65 @@ fn load_layout() -> LayoutFile needs { std.sys.Env, std.sys.Fs } {
     l
 }
 
-fn load_account() -> AccountFile needs { std.sys.Env, std.sys.Fs } {
-    let path = account_file()
-    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return AccountFile {} }
-    let a = try { std.json.decode<AccountFile>(text)? } catch { _ => return AccountFile {} }
-    a
+fn load_window_geometry() -> WindowGeometry needs { std.sys.Env, std.sys.Fs } {
+    let path = window_file()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return WindowGeometry.defaults() }
+    let g = try { std.json.decode<WindowGeometry>(text)? } catch { _ => return WindowGeometry.defaults() }
+    g.sanitized()
+}
+
+fn save_window_geometry(g: WindowGeometry) -> bool needs { std.sys.Env, std.sys.Fs } {
+    ensure_dir(config_dir())
+    write_text_atomic(window_file(), std.json.encode(g))
+}
+
+/// Captures the live main-window frame after each Runner turn. Moves/resizes are debounced a
+/// few turns before an atomic write; on quit (`flush`) the latest frame is always written.
+fn sync_window_geometry(mut s: AppState, flush: bool) needs { MacChrome, std.sys.Env, std.sys.Fs } {
+    let packed = MacChrome.window_size()
+    if packed == 0u64 { return }
+    let w = (packed >> 32).to_u32().to_f32() / 16.0f32
+    let h = (packed & 0xFFFF_FFFFu64).to_u32().to_f32() / 16.0f32
+    if !(w >= 10.0f32) || !(h >= 10.0f32) { return }
+    let x = MacChrome.window_frame_x()
+    let y = MacChrome.window_frame_y()
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return }
+    let actual = WindowGeometry { x, y, w, h, has_origin: true }.sanitized()
+    if flush {
+        s.window_seen = true
+        s.window_current = actual
+        s.window_save_wait = 0u64
+        if actual != s.window_saved {
+            if save_window_geometry(actual) { s.window_saved = actual }
+        }
+        return
+    }
+    if !s.window_seen {
+        s.window_seen = true
+        s.window_current = actual
+        return
+    }
+    if actual != s.window_current {
+        s.window_current = actual
+        s.window_save_wait = 3u64
+        return
+    }
+    if s.window_save_wait > 0u64 {
+        s.window_save_wait -= 1u64
+        if s.window_save_wait == 0u64 && s.window_current != s.window_saved {
+            if save_window_geometry(s.window_current) { s.window_saved = s.window_current }
+        }
+    }
+}
+
+fn main_window_spec(g: WindowGeometry) -> ui.app.WindowSpec {
+    let geom = g.sanitized()
+    ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size.new(geom.w, geom.h),
+            initial_origin: if geom.has_origin { .Some(ui.app.Point.new(geom.x, geom.y)) } else { .None },
+        },
+    }
 }
 
 fn write_text_atomic(path: str, text: str) -> bool needs { std.sys.Fs } {
@@ -47,24 +105,14 @@ fn write_text_atomic(path: str, text: str) -> bool needs { std.sys.Fs } {
     ok
 }
 
-fn write_private(path: str, text: str) needs { std.sys.Fs } {
-    let p = std.path.OsPath.from_str(path)
-    let fd = try { std.sys.Fs.open_mode_os(p, std.sys.OpenHow.Truncate, 0o600u32)? } catch { _ => return }
-    defer std.sys.Fs.close_quiet(move fd)
-    let b: Vec<u8> = std.bytes.of_str(text)
-    let _ = try { std.sys.Fs.write_all(fd, b.view_of())? } catch { _ => () }
-}
-
 fn save_settings_and_layout(s: AppState) needs { std.sys.Env, std.sys.Fs } {
     ensure_dir(config_dir())
-    let _ = write_text_atomic(settings_file(), std.json.encode(s.settings))
-    let _ = write_text_atomic(layout_file(), std.json.encode(sync_layout(s)))
-}
-
-fn save_account(s: AppState) needs { std.sys.Env, std.sys.Fs } {
-    ensure_dir(config_dir())
-    let a = AccountFile { login: s.account_login.clone(), token: s.account_token.clone(), client_id: s.account_client_id.clone(), refresh: s.account_refresh.clone() }
-    write_private(account_file(), std.json.encode(a))
+    let presentation = s.settings.clone()
+    presentation.highlights = []
+    presentation.ignores = []
+    let _ = write_text_atomic(settings_file(), std.json.encode(presentation))
+    let layout = sync_layout(s, [])
+    let _ = write_text_atomic(layout_file(), std.json.encode(layout))
 }
 
 // ---------------------------------------------------------------------------
@@ -76,32 +124,19 @@ fn toast(mut s: AppState, text: str) {
     s.toast_ticks = 70u64
 }
 
+fn fonts_dir() -> str needs { std.sys.Process, std.sys.Fs } {
+    let exe = try { std.sys.Process.self_path()? } catch { _ => "".clone() }
+    let bundled = std.text.replace(exe.clone(), "Contents/MacOS/blood-chat", "Contents/Resources/fonts")
+    if bundled.len > 0u64 && bundled != exe && (std.sys.Fs.exists(bundled.clone()) ?? false) { return bundled }
+    let beside = std.text.replace(exe.clone(), "blood-chat.exe", "fonts")
+    if beside.len > 0u64 && beside != exe && (std.sys.Fs.exists(beside.clone()) ?? false) { return beside }
+    "resources/fonts".clone()
+}
+
 fn refresh_settings_inputs(mut s: AppState) {
     s.highlight_input.set(join_list(s.settings.highlights, ", "))
     s.ignore_input.set(join_list(s.settings.ignores, ", "))
-}
-
-fn emoji_entries() -> Vec<PickerItem> {
-    let out: Vec<PickerItem> = []
-    out.push(PickerItem { code: "🔥", url: "", label: ":fire" })
-    out.push(PickerItem { code: "😂", url: "", label: ":joy" })
-    out.push(PickerItem { code: "❤️", url: "", label: ":heart" })
-    out.push(PickerItem { code: "😭", url: "", label: ":sob" })
-    out.push(PickerItem { code: "👀", url: "", label: ":eyes" })
-    out.push(PickerItem { code: "💀", url: "", label: ":skull" })
-    out.push(PickerItem { code: "😎", url: "", label: ":cool" })
-    out.push(PickerItem { code: "🤔", url: "", label: ":thinking" })
-    out.push(PickerItem { code: "😅", url: "", label: ":sweat_smile" })
-    out.push(PickerItem { code: "🎉", url: "", label: ":tada" })
-    out.push(PickerItem { code: "👏", url: "", label: ":clap" })
-    out.push(PickerItem { code: "🙏", url: "", label: ":pray" })
-    out.push(PickerItem { code: "💯", url: "", label: ":100" })
-    out.push(PickerItem { code: "✨", url: "", label: ":sparkles" })
-    out.push(PickerItem { code: "🥲", url: "", label: ":smiling_face_with_tear" })
-    out.push(PickerItem { code: "😤", url: "", label: ":triumph" })
-    out.push(PickerItem { code: "🫡", url: "", label: ":salute" })
-    out.push(PickerItem { code: "🤝", url: "", label: ":handshake" })
-    out
+    s.font_input.set(fmt_usize(s.settings.font_pt))
 }
 
 fn emoji_for_code(word: str) -> str {
@@ -112,55 +147,82 @@ fn emoji_for_code(word: str) -> str {
 }
 
 fn refresh_picker_items(mut s: AppState) {
-    let items: Vec<PickerItem> = []
-    let ems = emoji_entries()
-    for e in move ems { items.push(move e) }
+    let twitch_subs: Vec<PickerItem> = []
+    let twitch_global: Vec<PickerItem> = []
+    let bttv_channel: Vec<PickerItem> = []
+    let ffz_channel: Vec<PickerItem> = []
+    let stv_channel: Vec<PickerItem> = []
+    let bttv_global: Vec<PickerItem> = []
+    let ffz_global: Vec<PickerItem> = []
+    let stv_global: Vec<PickerItem> = []
     let ch = s.picker_channel.clone()
-    if ch.len > 0u64 && s.emotes_channel.get_view(ch) is .Some(ce) {
-        if s.settings.provider_stv {
-            for key in ce.stv.keys_view() {
-                if items.len() >= 114u64 { break }
-                if ce.stv.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
-            }
-        }
-        if s.settings.provider_ffz {
-            for key in ce.ffz.keys_view() {
-                if items.len() >= 114u64 { break }
-                if ce.ffz.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+    if ch.len > 0u64 && s.meta.emotes_channel.get_view(ch) is .Some(ce) {
+        if s.settings.provider_twitch {
+            for key in ce.twitch.keys_view() {
+                if twitch_subs.len() >= 120u64 { break }
+                if ce.twitch.get_view(key) is .Some(e) { twitch_subs.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone(), scope: PICKER_SCOPE_SUBS, provider: PROV_TWITCH }) }
             }
         }
         if s.settings.provider_bttv {
             for key in ce.bttv.keys_view() {
-                if items.len() >= 114u64 { break }
-                if ce.bttv.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+                if bttv_channel.len() >= 50u64 { break }
+                if ce.bttv.get_view(key) is .Some(e) { bttv_channel.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone(), scope: PICKER_SCOPE_CHANNEL, provider: PROV_BTTV }) }
+            }
+        }
+        if s.settings.provider_ffz {
+            for key in ce.ffz.keys_view() {
+                if ffz_channel.len() >= 50u64 { break }
+                if ce.ffz.get_view(key) is .Some(e) { ffz_channel.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone(), scope: PICKER_SCOPE_CHANNEL, provider: PROV_FFZ }) }
+            }
+        }
+        if s.settings.provider_stv {
+            for key in ce.stv.keys_view() {
+                if stv_channel.len() >= 50u64 { break }
+                if ce.stv.get_view(key) is .Some(e) { stv_channel.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone(), scope: PICKER_SCOPE_CHANNEL, provider: PROV_STV }) }
             }
         }
     }
-    if s.settings.provider_stv {
-        for key in s.emotes_global_stv.keys_view() {
-            if items.len() >= 114u64 { break }
-            if s.emotes_global_stv.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
-        }
-    }
-    if s.settings.provider_ffz {
-        for key in s.emotes_global_ffz.keys_view() {
-            if items.len() >= 114u64 { break }
-            if s.emotes_global_ffz.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+    if s.settings.provider_twitch {
+        for key in s.meta.emotes_global_twitch.keys_view() {
+            if twitch_global.len() >= 38u64 { break }
+            if s.meta.emotes_global_twitch.get_view(key) is .Some(e) { twitch_global.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone(), scope: PICKER_SCOPE_GLOBAL, provider: PROV_TWITCH }) }
         }
     }
     if s.settings.provider_bttv {
-        for key in s.emotes_global_bttv.keys_view() {
-            if items.len() >= 114u64 { break }
-            if s.emotes_global_bttv.get_view(key) is .Some(e) { items.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone() }) }
+        for key in s.meta.emotes_global_bttv.keys_view() {
+            if bttv_global.len() >= 38u64 { break }
+            if s.meta.emotes_global_bttv.get_view(key) is .Some(e) { bttv_global.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone(), scope: PICKER_SCOPE_GLOBAL, provider: PROV_BTTV }) }
         }
     }
+    if s.settings.provider_ffz {
+        for key in s.meta.emotes_global_ffz.keys_view() {
+            if ffz_global.len() >= 38u64 { break }
+            if s.meta.emotes_global_ffz.get_view(key) is .Some(e) { ffz_global.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone(), scope: PICKER_SCOPE_GLOBAL, provider: PROV_FFZ }) }
+        }
+    }
+    if s.settings.provider_stv {
+        for key in s.meta.emotes_global_stv.keys_view() {
+            if stv_global.len() >= 38u64 { break }
+            if s.meta.emotes_global_stv.get_view(key) is .Some(e) { stv_global.push(PickerItem { code: e.code.clone(), url: e.url.clone(), label: e.code.clone(), scope: PICKER_SCOPE_GLOBAL, provider: PROV_STV }) }
+        }
+    }
+    let items: Vec<PickerItem> = []
+    for e in move twitch_subs { items.push(move e) }
+    for e in move twitch_global { items.push(move e) }
+    for e in move bttv_channel { items.push(move e) }
+    for e in move ffz_channel { items.push(move e) }
+    for e in move stv_channel { items.push(move e) }
+    for e in move bttv_global { items.push(move e) }
+    for e in move ffz_global { items.push(move e) }
+    for e in move stv_global { items.push(move e) }
+    let ems = emoji_entries()
+    for e in move ems { items.push(move e) }
     s.picker_items = move items
-}
-
-fn insert_emotes(mut dest: Map<str, EmoteDef>, move items: Vec<EmoteDef>) {
-    for e in move items {
-        let code = e.code.clone()
-        dest.insert(code, move e)
+    if s.picker_auto_tab || picker_scope_count(s, s.picker_tab) == 0u64 {
+        if picker_scope_count(s, PICKER_SCOPE_SUBS) > 0u64 { s.picker_tab = PICKER_SCOPE_SUBS }
+        else if picker_scope_count(s, PICKER_SCOPE_CHANNEL) > 0u64 { s.picker_tab = PICKER_SCOPE_CHANNEL }
+        else if picker_scope_count(s, PICKER_SCOPE_GLOBAL) > 0u64 { s.picker_tab = PICKER_SCOPE_GLOBAL }
+        else { s.picker_tab = PICKER_SCOPE_EMOJI }
     }
 }
 
@@ -193,11 +255,10 @@ fn run_search(mut s: AppState) {
     s.search_results = move results
 }
 
-fn complete_composer(mut s: AppState) {
-    let ch = active_channel(s)
+fn complete_composer(mut s: AppState, ch: str) {
     if ch.len == 0u64 { return }
-    let val = s.composer.value.clone()
-    let caret = std.num.min<u64>(s.composer.selection.caret, val.len)
+    let val = composer_text(s, ch.clone())
+    let caret = std.num.min<u64>(composer_caret(s, ch.clone()), val.len)
     let mut_start: u64 = caret
     while mut_start > 0u64 {
         let b = val.byte(mut_start - 1u64)
@@ -214,9 +275,9 @@ fn complete_composer(mut s: AppState) {
             let add_space = suffix.len == 0u64 || suffix.byte(0u64) != ' '
             let repl: str = if add_space { cat2(em.clone(), " ") } else { em.clone() }
             let new_val: str = cat2(cat2(val[0u64..mut_start].clone(), repl.clone()), suffix)
-            s.composer.set(new_val)
+            composer_set(mut s, ch.clone(), new_val)
             let pos = mut_start + repl.len
-            s.composer.select(pos, pos)
+            composer_select(mut s, ch, pos, pos)
             return
         }
     }
@@ -224,7 +285,7 @@ fn complete_composer(mut s: AppState) {
     let low = std.text.ascii_lower_str(word.clone())
     let mut_exact: str = ""
     let mut_prefix: str = ""
-    if s.emotes_channel.get_view(ch.clone()) is .Some(ce) {
+    if s.meta.emotes_channel.get_view(ch.clone()) is .Some(ce) {
         if s.settings.provider_stv {
             for key in ce.stv.keys_view() {
                 let k = std.text.ascii_lower_str(key.clone())
@@ -249,21 +310,21 @@ fn complete_composer(mut s: AppState) {
     }
     if mut_exact.len == 0u64 {
         if s.settings.provider_stv {
-            for key in s.emotes_global_stv.keys_view() {
+            for key in s.meta.emotes_global_stv.keys_view() {
                 let k = std.text.ascii_lower_str(key.clone())
                 if k == low { mut_exact = key.clone(); break }
                 if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
             }
         }
         if mut_exact.len == 0u64 && s.settings.provider_ffz {
-            for key in s.emotes_global_ffz.keys_view() {
+            for key in s.meta.emotes_global_ffz.keys_view() {
                 let k = std.text.ascii_lower_str(key.clone())
                 if k == low { mut_exact = key.clone(); break }
                 if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
             }
         }
         if mut_exact.len == 0u64 && s.settings.provider_bttv {
-            for key in s.emotes_global_bttv.keys_view() {
+            for key in s.meta.emotes_global_bttv.keys_view() {
                 let k = std.text.ascii_lower_str(key.clone())
                 if k == low { mut_exact = key.clone(); break }
                 if mut_prefix.len == 0u64 && k.starts_with(low.clone()) { mut_prefix = key.clone() }
@@ -276,14 +337,15 @@ fn complete_composer(mut s: AppState) {
     let prefix_part: str = val[0u64..mut_start].clone()
     let suffix_part: str = val[caret..val.len].clone()
     let new_val: str = cat2(cat2(cat2(prefix_part, mut_repl.clone()), " "), suffix_part)
-    s.composer.set(new_val)
+    composer_set(mut s, ch.clone(), new_val)
     let pos = mut_start + mut_repl.len + 1u64
-    s.composer.select(pos, pos)
+    composer_select(mut s, ch, pos, pos)
 }
 
 fn open_channel(mut s: AppState, raw: str, pause_seq: u64, do_pause: bool) {
     let ch = normalize_channel(raw)
     if ch.len == 0u64 { return }
+    ensure_composer(mut s, ch.clone())
     // Already open in a tab? Activate that tab and pane.
     for ti in 0..s.tabs.len() {
         let t = s.tabs[ti]
@@ -301,24 +363,33 @@ fn open_channel(mut s: AppState, raw: str, pause_seq: u64, do_pause: bool) {
     let panes: Vec<PaneState> = []
     panes.push(move p)
     let tab = TabState { panes: move panes, active: 0u64 }
-    // Save old draft before switching.
-    let old = active_channel(s)
-    if old.len > 0u64 { s.drafts.insert(old.clone(), s.composer.value.clone()) }
     s.tabs.push(move tab)
     s.active_tab = s.tabs.len() - 1u64
-    let draft = s.drafts.lookup(ch.clone()) ?? ""
-    s.composer.set(draft)
     clear_unread(mut s, ch.clone())
 }
 
-fn request_image(mut s: AppState, img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, url: str) {
+fn request_image(mut s: AppState, url: str) {
     if url.len == 0u64 { return }
-    if s.images.contains(url.clone()) || s.requested_images.contains(url.clone()) || s.failed_images.contains(url.clone()) { return }
-    s.requested_images.insert(url.clone())
-    img_q.with_mutex { mut items => items.push(ImageCmd.Fetch { key: url.clone(), url: url.clone() }) }
+    if s.images.contains(url.clone()) || s.failed_images.contains(url.clone()) { return }
+    for up in s.pending_uploads { if up.key == url { return } }
+    if s.pending_images.contains(url) { return }
+    s.pending_images.insert(url.clone())
+    s.outbox.push(.RequestImage { key: url.clone() })
 }
 
-fn request_needed_images(mut s: AppState, img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>) {
+fn append_picker_urls(s: AppState, mut out: Vec<str>, scope: u8, provider: u8, q: str) {
+    for i in 0..s.picker_items.len() {
+        let it = s.picker_items[i]
+        if it.scope != scope || it.provider != provider || it.url.len == 0u64 { continue }
+        if q.len > 0u64 {
+            let hay = std.text.ascii_lower_str(cat2(cat2(it.label.clone(), " "), it.code.clone()))
+            if !hay.contains(q.clone()) { continue }
+        }
+        out.push(it.url.clone())
+    }
+}
+
+fn request_needed_images(mut s: AppState) {
     let wanted: Vec<str> = []
     let ti = active_tab_index(s)
     if ti < s.tabs.len() {
@@ -326,16 +397,26 @@ fn request_needed_images(mut s: AppState, img_q: std.sync.Shared<std.sync.Mutex<
         for pane in t.panes {
             let ch = pane.channel
             if s.channels.get_view(ch.clone()) is .Some(cs) {
-                let n = cs.messages.len()
-                let start = if n > 48u64 { n - 48u64 } else { 0u64 }
+                let list_len = pane.chat_list.len()
+                let n: u64 = if list_len > 0u64 {
+                    let at = pane.chat_list.shown()
+                    std.num.min<u64>(at.end, cs.messages.len())
+                } else { cs.messages.len() }
+                let start: u64 = if list_len > 0u64 {
+                    std.num.min<u64>(pane.chat_list.shown().first, n)
+                } else if n > 80u64 { n - 80u64 } else { 0u64 }
                 for i in start..n {
                     let m = cs.messages[i]
                     if m.kind != MSG_CHAT && m.kind != MSG_ACTION { continue }
+                    for bi in 0..m.badges.len() {
+                        let bu = resolve_badge_url(s, ch.clone(), m.badges[bi].name.clone(), m.badges[bi].version.clone())
+                        if bu.len > 0u64 && !s.failed_images.contains(bu.clone()) { wanted.push(bu) }
+                    }
                     let toks = tokenize_message(m.text.clone(), m.emotes.clone())
                     for tok in toks {
                         if tok.kind == TOK_TWITCH_EMOTE {
                             if s.settings.provider_twitch { wanted.push(twitch_emote_url(tok.id.clone())) }
-                        } else {
+                        } else if tok.kind == TOK_WORD {
                             let url = resolve_emote_url(s, ch.clone(), tok.text.clone())
                             if url.len > 0u64 { wanted.push(url) }
                         }
@@ -345,129 +426,66 @@ fn request_needed_images(mut s: AppState, img_q: std.sync.Shared<std.sync.Mutex<
         }
     }
     if s.modal is Modal.Emotes {
-        for it in s.picker_items {
-            if it.url.len > 0u64 { wanted.push(it.url.clone()) }
+        let q = std.text.ascii_lower_str(std.text.trim(s.picker_input.value.clone()))
+        let picker_urls: Vec<str> = []
+        if q.len == 0u64 {
+            if s.picker_tab == PICKER_SCOPE_SUBS {
+                append_picker_urls(s, mut picker_urls, PICKER_SCOPE_SUBS, PROV_TWITCH, q.clone())
+            } else if s.picker_tab == PICKER_SCOPE_CHANNEL {
+                append_picker_urls(s, mut picker_urls, PICKER_SCOPE_CHANNEL, PROV_BTTV, q.clone())
+                append_picker_urls(s, mut picker_urls, PICKER_SCOPE_CHANNEL, PROV_FFZ, q.clone())
+                append_picker_urls(s, mut picker_urls, PICKER_SCOPE_CHANNEL, PROV_STV, q.clone())
+            } else if s.picker_tab == PICKER_SCOPE_GLOBAL {
+                append_picker_urls(s, mut picker_urls, PICKER_SCOPE_GLOBAL, PROV_BTTV, q.clone())
+                append_picker_urls(s, mut picker_urls, PICKER_SCOPE_GLOBAL, PROV_FFZ, q.clone())
+                append_picker_urls(s, mut picker_urls, PICKER_SCOPE_GLOBAL, PROV_STV, q.clone())
+                append_picker_urls(s, mut picker_urls, PICKER_SCOPE_GLOBAL, PROV_TWITCH, q.clone())
+            }
+        } else {
+            append_picker_urls(s, mut picker_urls, PICKER_SCOPE_SUBS, PROV_TWITCH, q.clone())
+            append_picker_urls(s, mut picker_urls, PICKER_SCOPE_GLOBAL, PROV_BTTV, q.clone())
+            append_picker_urls(s, mut picker_urls, PICKER_SCOPE_GLOBAL, PROV_FFZ, q.clone())
+            append_picker_urls(s, mut picker_urls, PICKER_SCOPE_GLOBAL, PROV_STV, q.clone())
+            append_picker_urls(s, mut picker_urls, PICKER_SCOPE_GLOBAL, PROV_TWITCH, q.clone())
+            append_picker_urls(s, mut picker_urls, PICKER_SCOPE_CHANNEL, PROV_BTTV, q.clone())
+            append_picker_urls(s, mut picker_urls, PICKER_SCOPE_CHANNEL, PROV_FFZ, q.clone())
+            append_picker_urls(s, mut picker_urls, PICKER_SCOPE_CHANNEL, PROV_STV, q.clone())
+        }
+        let take = if picker_urls.len() < 160u64 { picker_urls.len() } else { 160u64 }
+        let mut_i = take
+        while mut_i > 0u64 {
+            mut_i -= 1u64
+            wanted.push(picker_urls[mut_i].clone())
         }
     }
+    s.visible_images = wanted.clone()
+    let now = s.frame_count
     for url in wanted {
-        request_image(mut s, img_q, url)
+        request_image(mut s, url.clone())
+        let _ = s.images.modify(url, |mut img| { img.used_ms = now })
     }
 }
 
-// ---------------------------------------------------------------------------
-// Events from workers
-// ---------------------------------------------------------------------------
+const CHAT_HISTORY_LOAD_AHEAD: f32 = 64.0f32
 
-fn apply_event(mut s: AppState, move ev: UiEvent, send_q: std.sync.Shared<std.sync.Mutex<Vec<SendCmd>>>) {
-    match ev {
-        .Status { text, online } => {
-            s.status_text = text
-            s.online = online
-        },
-        .Joined { .. } => (),
-        .RoomId { channel, room_id } => {
-            let _ = s.channels.modify(channel, |mut c| { c.room_id = room_id.clone() })
-        },
-        .PrivMsg { channel, id, author, display, color, badges, text, emotes, time, is_action, first_msg, bits } => {
-            if is_ignored(s, author.clone()) { return }
-            let (mention, highlight) = classify_message(s, author.clone(), text.clone())
-            let kind = if is_action { MSG_ACTION } else { MSG_CHAT }
-            if highlight && s.settings.notifications {
-                let mut_title: str = "#"
-                mut_title.push(channel.clone())
-                mut_title.push(" · ")
-                mut_title.push(display.clone())
-                s.pending_note = true
-                s.pending_note_title = mut_title
-                let body = if text.len > 150u64 { cat2(text[0u64..150u64].clone(), "…") } else { text.clone() }
-                s.pending_note_body = body
-            }
-            let msg = ChatMessage {
-                seq: 0u64, id, channel: channel.clone(), author, display, color, badges, text, emotes, time,
-                kind, highlight, mention, first_msg, bits,
-            }
-            store_message(mut s, channel, move msg)
-        },
-        .ClearChat { channel, target, seconds, permanent, time } => {
-            let mut_text: str = target.clone()
-            if permanent {
-                mut_text.push(" was banned")
-            } else {
-                mut_text.push(" was timed out for ")
-                mut_text.push_u64(seconds)
-                mut_text.push("s")
-            }
-            let msg = ChatMessage {
-                seq: 0u64, id: "", channel: channel.clone(), author: "", display: "", color: 0u32,
-                badges: [], text: mut_text, emotes: "", time, kind: MSG_ACCENT,
-            }
-            store_message(mut s, channel, move msg)
-        },
-        .SystemLine { channel, text, time, accent } => {
-            if !s.channels.contains(channel.clone()) { return }
-            let msg = ChatMessage {
-                seq: 0u64, id: "", channel: channel.clone(), author: "", display: "", color: 0u32,
-                badges: [], text, emotes: "", time, kind: if accent { MSG_ACCENT } else { MSG_SYSTEM },
-            }
-            store_message(mut s, channel, move msg)
-        },
-        .EmoteSet { channel, provider, scope, emotes } => {
-            if scope == SCOPE_GLOBAL {
-                if provider == PROV_BTTV { insert_emotes(mut s.emotes_global_bttv, move emotes) }
-                else if provider == PROV_FFZ { insert_emotes(mut s.emotes_global_ffz, move emotes) }
-                else if provider == PROV_STV { insert_emotes(mut s.emotes_global_stv, move emotes) }
-            } else {
-                let mut_ce = s.emotes_channel.remove(channel.clone()) ?? ChannelEmotes {}
-                if provider == PROV_BTTV { insert_emotes(mut mut_ce.bttv, move emotes) }
-                else if provider == PROV_FFZ { insert_emotes(mut mut_ce.ffz, move emotes) }
-                else if provider == PROV_STV { insert_emotes(mut mut_ce.stv, move emotes) }
-                s.emotes_channel.insert(channel.clone(), move mut_ce)
-            }
-            if s.modal is Modal.Emotes && (s.picker_channel == channel || channel.len == 0u64) {
-                refresh_picker_items(mut s)
-            }
-        },
-        .Image { key, w, h, frames } => {
-            let pf: Vec<PendingFrame> = []
-            for f in move frames { pf.push(PendingFrame { pixels: f.pixels, delay_ms: f.delay_ms }) }
-            s.pending_uploads.push(PendingImage { key, w, h, frames: move pf })
-        },
-        .ImageFailed { key } => {
-            let _ = s.failed_images.insert(key)
-        },
-        .AuthOk { login, token, client_id, refresh } => {
-            s.account_login = login.clone()
-            s.account_token = token.clone()
-            if client_id.len > 0u64 { s.account_client_id = client_id }
-            s.account_refresh = refresh
-            s.auth_waiting = false
-            s.device_code = ""
-            s.token_input.set("")
-            let msg: str = "Signed in as @"
-            msg.push(login.clone())
-            s.account_msg = msg.clone()
-            s.pending_account_save = true
-            send_q.with_mutex { mut items => items.push(SendCmd.Auth { token: token.clone(), login: login.clone() }) }
-            toast(mut s, msg)
-        },
-        .AuthFail { message } => {
-            s.account_msg = message.clone()
-            s.auth_waiting = false
-            s.device_code = ""
-            if message.contains("rejected the login token") || message.contains("rejected by Twitch") {
-                s.account_token = ""
-                s.account_login = ""
-                s.account_refresh = ""
-                s.pending_account_save = true
-            }
-        },
-        .DeviceCode { user_code, verification_uri } => {
-            s.device_code = user_code
-            s.device_uri = if verification_uri.len > 0u64 { verification_uri } else { "https://www.twitch.tv/activate".clone() }
-            s.auth_waiting = true
-            s.account_msg = "Waiting for you to authorize in the browser…".clone()
-            s.pending_open_url = s.device_uri.clone()
-        },
+fn request_older_history(mut s: AppState) {
+    let ti = active_tab_index(s)
+    if ti >= s.tabs.len() { return }
+    let t = s.tabs[ti]
+    for pane in t.panes {
+        let ch = pane.channel.clone()
+        if ch.len == 0u64 { continue }
+        let before = if s.channels.get_view(ch.clone()) is .Some(cs)
+            && cs.has_older && !cs.loading_older && cs.messages.len() > 0u64
+            && pane.chat_heights.len() > 0u64 && pane.chat_first_seq == cs.messages[0u64].seq {
+            cs.messages[0u64].seq
+        } else { 0u64 }
+        if before == 0u64 { continue }
+        // Only the visible panes prefetch, and only after the loaded window has been laid
+        // out so a freshly arrived page cannot request another before its anchor settles.
+        if pane.chat_scene_scroll > CHAT_HISTORY_LOAD_AHEAD { continue }
+        let _ = s.channels.modify(ch.clone(), |mut c| { c.loading_older = true })
+        s.outbox.push(.History { channel: ch, before_seq: before, limit: HISTORY_PAGE })
     }
 }
 
@@ -475,82 +493,149 @@ fn apply_event(mut s: AppState, move ev: UiEvent, send_q: std.sync.Shared<std.sy
 // Update
 // ---------------------------------------------------------------------------
 
-fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>, send_q: std.sync.Shared<std.sync.Mutex<Vec<SendCmd>>>, img_q: std.sync.Shared<std.sync.Mutex<Vec<ImageCmd>>>, auth_q: std.sync.Shared<std.sync.Mutex<Vec<AuthCmd>>>, evt_q: std.sync.Shared<std.sync.Mutex<Vec<UiEvent>>>) {
+fn activate_channel_pane(mut s: AppState, channel: str) {
+    let ti = active_tab_index(s)
+    if ti >= s.tabs.len() { return }
+    if tab_has_channel(s.tabs[ti], channel.clone()) is .Some(pi) {
+        if s.tabs[ti].active != pi { activate_pane(mut s, ti, pi) }
+    }
+}
+
+fn font_size_input_ok(raw: str) -> bool {
+    if raw.len > 2u64 { return false }
+    for i in 0..raw.len {
+        let b = raw.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    // Keep the focused input caret solid and restart its blink on any interaction.
+    let is_timer = msg is .Tick || msg is .ScrollAnim
+    let is_blink = msg is .CaretBlinkReset
+    if !is_timer { s.caret_blink_ms = 0u64 }
     match msg {
+        .CaretBlinkReset => (),
+        .ScrollAnim => {
+            let _ = tick_chat_scroll(mut s, 0.016f32)
+            let _ = tick_chat_jump(mut s, 0.016f32)
+        },
         .Tick => {
             s.frame_count += 1u64
             s.anim_ms += 50u64
+            tick_hover_tip(mut s)
+            if s.caret_blink_ms < 1_000_000u64 { s.caret_blink_ms += 50u64 }
             if s.toast_ticks > 0u64 { s.toast_ticks -= 1u64 }
-            // Pull worker events.
-            let events = evt_q.with_mutex { mut items => std.mem.replace(mut items, Vec.new<UiEvent>()) }
-            for ev in move events {
-                apply_event(mut s, move ev, send_q)
-            }
+            if s.flash_ticks > 0u64 { s.flash_ticks -= 1u64 }
             if s.focus_init {
                 s.focus_init = false
-                if s.modal is Modal.None { cmds.focus(composer_id()) }
+                if s.modal is Modal.None { cmds.focus(composer_id(s)) }
             }
-            request_needed_images(mut s, img_q)
+            request_needed_images(mut s)
+            request_older_history(mut s)
         },
         .Quit => cmds.quit(),
         .OpenSettings => {
+            s.tab_menu_open = false
             s.modal = Modal.Settings
             refresh_settings_inputs(mut s)
             s.settings_msg = ""
-        },
-        .OpenAccount => {
-            s.modal = Modal.Account
             s.account_msg = ""
             s.token_input.set("")
-            if s.client_id_input.value.len == 0u64 { s.client_id_input.set(s.account_client_id.clone()) }
-            if !s.auth_waiting {
-                if s.client_id_input.value.len == 0u64 { cmds.focus(account_client_id()) }
-                else if s.account_login.len == 0u64 { cmds.focus(account_token_id()) }
+            if s.client_id_input.value.len == 0u64 {
+                let cid = if s.account_client_id.len > 0u64 { s.account_client_id.clone() } else { DEFAULT_CLIENT_ID.clone() }
+                s.client_id_input.set(cid)
             }
         },
+        .SelectSettings { section } => { s.settings_section = section },
         .OpenSearch => {
+            s.tab_menu_open = false
             s.modal = Modal.Search
             s.search_input.set(s.search_query.clone())
             run_search(mut s)
             cmds.focus(search_field_id())
         },
         .OpenSplitPicker => {
+            s.tab_menu_open = false
             s.modal = Modal.ChannelPicker
             s.picker_new_tab = false
+            s.picker_retarget = false
         },
         .OpenNewTabPicker => {
+            s.tab_menu_open = false
             s.modal = Modal.ChannelPicker
             s.picker_new_tab = true
+            s.picker_retarget = false
         },
-        .OpenEmotes => {
-            let ch = active_channel(s)
+        .OpenPaneChannelPicker { tab, pane } => {
+            if tab < s.tabs.len() && pane < s.tabs[tab].panes.len() {
+                s.tab_menu_open = false
+                s.modal = Modal.ChannelPicker
+                s.picker_new_tab = false
+                s.picker_retarget = true
+                s.picker_target_tab = tab
+                s.picker_target_pane = pane
+                s.join_input.set("")
+            }
+        },
+        .OpenEmotes { channel } => {
+            let ch = if channel.len > 0u64 { channel } else { active_channel(s) }
+            s.tab_menu_open = false
             if ch.len > 0u64 {
+                activate_channel_pane(mut s, ch.clone())
                 s.picker_channel = ch
+                s.picker_input.set("")
+                s.picker_tab = PICKER_SCOPE_SUBS
+                s.picker_auto_tab = true
                 refresh_picker_items(mut s)
                 s.modal = Modal.Emotes
+                cmds.focus(emote_search_id())
             }
+        },
+        .OpenUser { login, channel } => {
+            open_user_window(mut s, login, channel)
+        },
+        .CloseUserWindow => {
+            close_user_window(mut s)
         },
         .CloseModal => {
             s.modal = Modal.None
-            cmds.focus(composer_id())
+            s.tab_menu_open = false
+            cmds.focus(composer_id(s))
+        },
+        .ToggleTabMenu => {
+            s.tab_menu_open = !s.tab_menu_open
+            if !s.tab_menu_open { cmds.focus(composer_id(s)) }
+        },
+        .CloseTabMenu => {
+            if s.tab_menu_open {
+                s.tab_menu_open = false
+                cmds.focus(composer_id(s))
+            }
         },
         .Escape => {
             if !(s.modal is Modal.None) {
                 s.modal = Modal.None
-                cmds.focus(composer_id())
+                s.tab_menu_open = false
+                cmds.focus(composer_id(s))
+            } else if s.tab_menu_open {
+                s.tab_menu_open = false
+                cmds.focus(composer_id(s))
             } else if s.toast_ticks > 0u64 {
                 s.toast_ticks = 0u64
             }
         },
         .SelectTab { ix } => {
+            s.tab_menu_open = false
             switch_tab(mut s, ix)
             s.pending_save = true
-            cmds.focus(composer_id())
+            cmds.focus(composer_id(s))
         },
         .SelectPane { tab, pane } => {
             activate_pane(mut s, tab, pane)
             s.pending_save = true
-            cmds.focus(composer_id())
+            cmds.focus(composer_id_at(pane))
         },
         .PauseActive => {
             let ti = active_tab_index(s)
@@ -560,22 +645,21 @@ fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, cmd_q: std.syn
             }
         },
         .TogglePanePause { tab, pane } => toggle_pause(mut s, tab, pane),
+        .ScrollChat { tab, pane, dy } => scroll_pane_in(mut s, tab, pane, dy),
+        .ScrollChatBar { tab, pane, phase, y } => drag_chat_scroll_in(mut s, tab, pane, phase, y),
+        .ScrollChatToBottom { tab, pane } => scroll_pane_to_bottom_in(mut s, tab, pane),
         .ClosePane { tab, pane } => {
             if tab < s.tabs.len() && s.tabs[tab].panes.len() > 1u64 && pane < s.tabs[tab].panes.len() {
                 let dropped = try { s.tabs[tab].panes.remove(pane)? } catch { std.NotFound { .. } => PaneState { channel: "" } }
                 let _ = dropped
                 let n = s.tabs[tab].panes.len()
                 if s.tabs[tab].active >= n { s.tabs[tab].active = n - 1u64 }
-                if tab == active_tab_index(s) {
-                    let newc = active_channel(s)
-                    let draft = if newc.len > 0u64 { s.drafts.lookup(newc) ?? "" } else { "" }
-                    s.composer.set(draft)
-                }
                 s.pending_save = true
-                cmds.focus(composer_id())
+                cmds.focus(composer_id(s))
             }
         },
         .CloseTab { ix } => {
+            s.tab_menu_open = false
             if s.tabs.len() > 1u64 && ix < s.tabs.len() {
                 let old_active = active_tab_index(s)
                 let dropped = try { s.tabs.remove(ix)? } catch { std.NotFound { .. } => TabState {} }
@@ -584,22 +668,20 @@ fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, cmd_q: std.syn
                     if ix < old_active { s.active_tab = old_active - 1u64 }
                     else if old_active >= s.tabs.len() { s.active_tab = s.tabs.len() - 1u64 }
                     let newc = active_channel(s)
-                    let draft = if newc.len > 0u64 { s.drafts.lookup(newc) ?? "" } else { "" }
-                    s.composer.set(draft)
                     if newc.len > 0u64 { clear_unread(mut s, newc) }
                 } else { s.active_tab = 0u64 }
                 s.pending_save = true
-                cmds.focus(composer_id())
+                cmds.focus(composer_id(s))
             }
         },
         .OpenChannel { channel } => {
             open_channel(mut s, channel, 0u64, false)
             s.pending_save = true
-            cmds.focus(composer_id())
+            cmds.focus(composer_id(s))
         },
         .LeaveChannel { channel } => {
-            leave_channel(mut s, channel.clone(), cmd_q)
-            cmds.focus(composer_id())
+            leave_channel(mut s, channel.clone())
+            cmds.focus(composer_id(s))
         },
         .FieldChanged { which, change } => {
             if which == FIELD_JOIN { let _ = s.join_input.apply_change(change) }
@@ -611,77 +693,140 @@ fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, cmd_q: std.syn
                 let _ = s.search_input.apply_change(change)
                 run_search(mut s)
             }
+            else if which == FIELD_PICKER { let _ = s.picker_input.apply_change(change) }
+            else if which == FIELD_FONT {
+                let prev = s.font_input.value.clone()
+                let _ = s.font_input.apply_change(change)
+                if !font_size_input_ok(s.font_input.value.clone()) {
+                    s.font_input.set(prev)
+                } else {
+                    let raw = std.text.trim(s.font_input.value.clone())
+                    let parsed = std.num.parse_u64(raw) ?? 0u64
+                    if parsed >= 11u64 && parsed <= 18u64 && parsed != s.settings.font_pt {
+                        s.settings.font_pt = parsed
+                        s.pending_save = true
+                    }
+                }
+            }
         },
         .JoinInputSubmit => {
-            join_from_input(mut s, cmd_q)
-            cmds.focus(composer_id())
+            join_from_input(mut s)
+            cmds.focus(composer_id(s))
         },
         .JoinButton => {
-            join_from_input(mut s, cmd_q)
-            cmds.focus(composer_id())
+            join_from_input(mut s)
+            cmds.focus(composer_id(s))
         },
         .PickChannel { channel } => {
-            pick_channel(mut s, channel, cmd_q)
-            cmds.focus(composer_id())
+            pick_channel(mut s, channel)
+            cmds.focus(composer_id(s))
         },
-        .ComposerChanged { change } => {
-            let _ = s.composer.apply_change(change)
+        .ComposerChanged { channel, change } => {
+            activate_channel_pane(mut s, channel.clone())
+            composer_apply(mut s, channel, change)
         },
-        .ComposerSubmit => {
-            let ch = active_channel(s)
-            let text = std.text.trim(s.composer.value.clone())
+        .ComposerType { ch } => {
+            let channel = active_channel(s)
+            if channel.len > 0u64 {
+                let text = std.text.from_scalar(ch)
+                let val = composer_text(s, channel.clone())
+                let caret = std.num.min<u64>(composer_caret(s, channel.clone()), val.len)
+                let prefix: str = val[0u64..caret].clone()
+                let suffix: str = val[caret..val.len].clone()
+                let new_val: str = cat2(cat2(prefix, text.clone()), suffix)
+                composer_set(mut s, channel.clone(), new_val)
+                let pos = caret + text.len
+                composer_select(mut s, channel, pos, pos)
+                cmds.focus(composer_id(s))
+            }
+        },
+        .ComposerSubmit { channel } => {
+            let ch = channel
+            let text = std.text.trim(composer_text(s, ch.clone()))
             if ch.len == 0u64 || text.len == 0u64 { return }
-            if s.account_login.len == 0u64 || s.account_token.len == 0u64 {
-                s.modal = Modal.Account
+            if !is_signed_in(s) {
+                s.modal = Modal.Settings
+                s.settings_section = SETTINGS_ACCOUNT
+                refresh_settings_inputs(mut s)
+                s.settings_msg = ""
                 s.account_msg = "Sign in to Twitch before sending messages.".clone()
-                if s.client_id_input.value.len == 0u64 { cmds.focus(account_client_id()) } else { cmds.focus(account_token_id()) }
+                if s.client_id_input.value.len == 0u64 {
+                    let cid = if s.account_client_id.len > 0u64 { s.account_client_id.clone() } else { DEFAULT_CLIENT_ID.clone() }
+                    s.client_id_input.set(cid)
+                }
                 return
             }
-            send_q.with_mutex { mut items => items.push(SendCmd.Send { channel: ch.clone(), text: text.clone() }) }
-            let last_same = s.history.len() > 0u64 && s.history[s.history.len() - 1u64] == text
-            if !last_same { s.history.push(text.clone()) }
-            s.history_pos = s.history.len()
-            s.history_draft = ""
-            s.composer.set("")
-            let _ = s.drafts.remove(ch);
-            cmds.focus(composer_id())
+            if s.pending_send_id != 0 { return }
+            s.pending_send_id = s.next_command_id
+            s.next_command_id += 1
+            s.pending_send_channel = ch.clone()
+            s.pending_send_text = text.clone()
+            s.outbox.push(.Send { command_id: s.pending_send_id, expected_login: s.active_login.clone(), channel: ch, text })
+            cmds.focus(composer_id(s))
         },
-        .ComposerComplete => complete_composer(mut s),
-        .ComposerFocus => cmds.focus(composer_id()),
-        .HistoryPrev => {
+        .ComposerComplete { channel } => complete_composer(mut s, channel),
+        .ComposerFocus { tab, pane } => {
+            activate_pane(mut s, tab, pane)
+            cmds.focus(composer_id_at(pane))
+        },
+        .HistoryPrev { channel } => {
             if s.history.len() == 0u64 { return }
-            if s.history_pos >= s.history.len() { s.history_draft = s.composer.value.clone() }
+            if s.history_pos >= s.history.len() { s.history_draft = composer_text(s, channel.clone()) }
             if s.history_pos > 0u64 {
                 s.history_pos -= 1u64
-                s.composer.set(s.history[s.history_pos].clone())
-                let end = s.composer.value.len
-                s.composer.select(end, end)
+                let text = s.history[s.history_pos].clone()
+                let end = text.len
+                composer_set(mut s, channel.clone(), text)
+                composer_select(mut s, channel, end, end)
             }
         },
-        .HistoryNext => {
+        .HistoryNext { channel } => {
             if s.history_pos < s.history.len() {
                 s.history_pos += 1u64
                 let text = if s.history_pos >= s.history.len() { s.history_draft.clone() } else { s.history[s.history_pos].clone() }
-                s.composer.set(text)
-                let end = s.composer.value.len
-                s.composer.select(end, end)
+                let end = text.len
+                composer_set(mut s, channel.clone(), text)
+                composer_select(mut s, channel, end, end)
             }
         },
         .InsertEmote { text } => {
-            let val = s.composer.value.clone()
-            let caret = std.num.min<u64>(s.composer.selection.caret, val.len)
-            let prefix: str = val[0u64..caret].clone()
-            let suffix: str = val[caret..val.len].clone()
-            let new_val: str = cat2(cat2(prefix, text.clone()), suffix)
-            s.composer.set(new_val)
-            let pos = caret + text.len
-            s.composer.select(pos, pos)
+            let ch = if s.picker_channel.len > 0u64 { s.picker_channel.clone() } else { active_channel(s) }
+            if ch.len > 0u64 {
+                let val = composer_text(s, ch.clone())
+                let caret = std.num.min<u64>(composer_caret(s, ch.clone()), val.len)
+                let prefix: str = val[0u64..caret].clone()
+                let suffix: str = val[caret..val.len].clone()
+                let new_val: str = cat2(cat2(prefix, text.clone()), suffix)
+                composer_set(mut s, ch.clone(), new_val)
+                let pos = caret + text.len
+                composer_select(mut s, ch, pos, pos)
+            }
             s.modal = Modal.None
-            cmds.focus(composer_id())
+            cmds.focus(composer_id(s))
+        },
+        .SetPickerTab { tab } => {
+            s.picker_tab = tab
+            s.picker_auto_tab = false
+            cmds.focus(emote_search_id())
         },
         .SelectFont { size } => {
-            s.settings.font_pt = if size < 11u64 { 11u64 } else if size > 18u64 { 18u64 } else { size }
+            let clamped = if size < 11u64 { 11u64 } else if size > 18u64 { 18u64 } else { size }
+            s.settings.font_pt = clamped
+            s.font_input.set(fmt_usize(clamped))
             s.pending_save = true
+        },
+        .StepFont { up } => {
+            let cur = s.settings.font_pt
+            let next = if up {
+                if cur < 18u64 { cur + 1u64 } else { cur }
+            } else {
+                if cur > 11u64 { cur - 1u64 } else { cur }
+            }
+            if next != cur {
+                s.settings.font_pt = next
+                s.font_input.set(fmt_usize(next))
+                s.pending_save = true
+            }
         },
         .ToggleSetting { which } => {
             if which == SET_TIMESTAMPS { s.settings.timestamps = !s.settings.timestamps }
@@ -694,12 +839,14 @@ fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, cmd_q: std.syn
         },
         .ApplyHighlights => {
             s.settings.highlights = parse_comma_list(s.highlight_input.value.clone())
+            queue_rules(mut s)
             s.settings_msg = "Highlights updated.".clone()
             s.pending_save = true
             toast(mut s, "Highlights updated".clone())
         },
         .ApplyIgnores => {
             s.settings.ignores = parse_comma_list(s.ignore_input.value.clone())
+            queue_rules(mut s)
             s.settings_msg = "Ignored users updated.".clone()
             s.pending_save = true
             toast(mut s, "Ignore list updated".clone())
@@ -708,41 +855,37 @@ fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, cmd_q: std.syn
             let cid = std.text.trim(s.client_id_input.value.clone())
             if cid.len == 0u64 {
                 s.account_msg = "Enter your Twitch app client ID first.".clone()
-                cmds.focus(account_client_id())
                 return
             }
-            s.account_client_id = cid.clone()
-            s.account_msg = "Contacting Twitch…".clone()
+            s.account_msg = "Opening Twitch in your browser…".clone()
             s.auth_waiting = true
-            s.pending_account_save = true
-            auth_q.with_mutex { mut items => items.push(AuthCmd.DeviceStart { client_id: cid.clone() }) }
+            s.device_code = ""
+            s.outbox.push(.AuthStart { client_id: cid })
         },
         .AccountUseToken => {
             let tok = std.text.trim(s.token_input.value.clone())
             if tok.len == 0u64 {
                 s.account_msg = "Paste an access token first.".clone()
-                cmds.focus(account_token_id())
                 return
             }
             let cid = std.text.trim(s.client_id_input.value.clone())
-            s.account_client_id = cid.clone()
             s.account_msg = "Checking token with Twitch…".clone()
-            auth_q.with_mutex { mut items => items.push(AuthCmd.Token { token: tok, client_id: cid }) }
-        },
-        .AccountSignOut => {
-            s.account_login = ""
-            s.account_token = ""
-            s.account_refresh = ""
-            s.auth_waiting = false
-            s.device_code = ""
             s.token_input.set("")
-            s.account_msg = "Signed out.".clone()
-            s.pending_account_save = true
-            send_q.with_mutex { mut items => items.push(SendCmd.Auth { token: "".clone(), login: "".clone() }) }
-            toast(mut s, "Signed out".clone())
+            s.outbox.push(.SubmitToken { client_id: cid, token: tok })
+        },
+        .AccountSignOut { login } => s.outbox.push(.SignOut { login }),
+        .AccountSelect { login } => {
+            if login != s.active_login {
+                s.outbox.push(.SelectAccount { login: login.clone() })
+                s.account_msg = ""
+                toast(mut s, cat2("Sending as ", display_name_for(s, login)))
+            }
         },
         .OpenAuthUrl => {
             s.pending_open_url = if s.device_uri.len > 0u64 { s.device_uri.clone() } else { "https://www.twitch.tv/activate".clone() }
+        },
+        .OpenLink { url } => {
+            if url.len > 0u64 { s.pending_open_url = url }
         },
         .ExportSettings => { s.pending_export = true },
         .ImportSettings => { s.pending_import = true },
@@ -750,9 +893,16 @@ fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, cmd_q: std.syn
             s.modal = Modal.None
             open_channel(mut s, channel, seq, true)
             s.pending_save = true
-            cmds.focus(composer_id())
+            cmds.focus(composer_id(s))
         },
+        .RevealMessage { tab, pane, seq } => reveal_message(mut s, tab, pane, seq),
         .DismissToast => { s.toast_ticks = 0u64 },
+    }
+    // Keep the active chat's composer ready for typing after any interaction.
+    // A focus change inside the UI router only reports CaretBlinkReset; never steal the
+    // focus that click just moved to a specific pane's composer.
+    if !is_timer && !is_blink && s.modal is Modal.None && !s.tab_menu_open && active_channel(s).len > 0u64 {
+        cmds.focus(composer_id(s))
     }
 }
 
@@ -761,6 +911,7 @@ fn toggle_pause(mut s: AppState, tab: u64, pane: u64) {
     let ch = s.tabs[tab].panes[pane].channel.clone()
     let now_paused = !s.tabs[tab].panes[pane].paused
     s.tabs[tab].panes[pane].paused = now_paused
+    s.tabs[tab].panes[pane].chat_scroll_anim = .None
     if now_paused {
         let last_seq: u64 = if s.channels.get_view(ch) is .Some(cs) && cs.messages.len() > 0u64 { cs.messages[cs.messages.len() - 1u64].seq } else { 0u64 }
         s.tabs[tab].panes[pane].paused_seq = last_seq
@@ -769,7 +920,7 @@ fn toggle_pause(mut s: AppState, tab: u64, pane: u64) {
     }
 }
 
-fn join_from_input(mut s: AppState, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>) {
+fn join_from_input(mut s: AppState) {
     let raw = std.text.trim(s.join_input.value.clone())
     let ch = normalize_channel(raw)
     if ch.len == 0u64 {
@@ -778,58 +929,66 @@ fn join_from_input(mut s: AppState, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<Ui
     }
     if s.modal is Modal.ChannelPicker {
         s.join_input.set("")
-        pick_channel(mut s, ch, cmd_q)
+        pick_channel(mut s, ch)
         return
     }
-    let already = joined_index(s, ch.clone()) < s.joined.len()
-    let _ = add_channel(mut s, ch.clone())
-    if !already {
-        cmd_q.with_mutex { mut items => items.push(UiCmd.Join { channel: ch.clone() }) }
-    }
+    desktop_join(mut s, ch.clone())
     s.join_input.set("")
     open_channel(mut s, ch, 0u64, false)
     s.modal = Modal.None
     s.pending_save = true
 }
 
-fn pick_channel(mut s: AppState, raw: str, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>) {
+fn pick_channel(mut s: AppState, raw: str) {
     let ch = normalize_channel(raw)
     if ch.len == 0u64 { return }
-    let already = joined_index(s, ch.clone()) < s.joined.len()
-    let _ = add_channel(mut s, ch.clone())
-    if !already { cmd_q.with_mutex { mut items => items.push(UiCmd.Join { channel: ch.clone() }) } }
+    desktop_join(mut s, ch.clone())
+    if s.picker_retarget {
+        let tab = s.picker_target_tab
+        let pane = s.picker_target_pane
+        if tab < s.tabs.len() && pane < s.tabs[tab].panes.len() {
+            if s.tabs[tab].panes[pane].channel != ch {
+                s.tabs[tab].panes[pane] = PaneState { channel: ch.clone(), paused: false, paused_seq: 0u64 }
+                if tab == active_tab_index(s) && pane == active_pane_index(s) {
+                    clear_unread(mut s, ch.clone())
+                }
+            }
+        }
+        s.picker_retarget = false
+        s.picker_new_tab = false
+        s.modal = Modal.None
+        s.pending_save = true
+        return
+    }
     if s.picker_new_tab {
-        let old = active_channel(s)
-        if old.len > 0u64 { s.drafts.insert(old.clone(), s.composer.value.clone()) }
         let p: Vec<PaneState> = []
         p.push(PaneState { channel: ch.clone(), paused: false, paused_seq: 0u64 })
         s.tabs.push(TabState { panes: move p, active: 0u64 })
         s.active_tab = s.tabs.len() - 1u64
-        let draft = s.drafts.lookup(ch.clone()) ?? ""
-        s.composer.set(draft)
     } else {
         let ti = active_tab_index(s)
         if ti < s.tabs.len() && s.tabs[ti].panes.len() == 1u64 {
-            let old = active_channel(s)
-            if old.len > 0u64 { s.drafts.insert(old.clone(), s.composer.value.clone()) }
             s.tabs[ti].panes.push(PaneState { channel: ch.clone(), paused: false, paused_seq: 0u64 })
             s.tabs[ti].active = 1u64
-            let draft = s.drafts.lookup(ch.clone()) ?? ""
-            s.composer.set(draft)
         }
     }
     clear_unread(mut s, ch)
     s.picker_new_tab = false
+    s.picker_retarget = false
     s.modal = Modal.None
     s.pending_save = true
 }
 
-fn leave_channel(mut s: AppState, raw: str, cmd_q: std.sync.Shared<std.sync.Mutex<Vec<UiCmd>>>) {
+fn leave_channel(mut s: AppState, raw: str) {
     let ch = normalize_channel(raw)
     if ch.len == 0u64 { return }
-    if ch == active_channel(s) { let _ = s.drafts.remove(ch.clone()) }
+    s.outbox.push(.Unwatch { channel: ch.clone() })
+    s.outbox.push(.Leave { channel: ch.clone() })
+    remove_desktop_channel(mut s, ch)
+}
+
+fn remove_desktop_channel(mut s: AppState, ch: str) {
     joined_remove(mut s.joined, ch.clone())
-    cmd_q.with_mutex { mut items => items.push(UiCmd.Leave { channel: ch.clone() }) }
     // Remove from every tab.
     let ti: u64 = 0u64
     while ti < s.tabs.len() {
@@ -849,41 +1008,139 @@ fn leave_channel(mut s: AppState, raw: str, cmd_q: std.sync.Shared<std.sync.Mute
         if s.active_tab >= s.tabs.len() { s.active_tab = s.tabs.len() - 1u64 }
         let at = active_tab_index(s)
         if s.tabs[at].active >= s.tabs[at].panes.len() { s.tabs[at].active = 0u64 }
-        let newc = active_channel(s)
-        let draft = if newc.len > 0u64 { s.drafts.lookup(newc) ?? "" } else { "" }
-        s.composer.set(draft)
     } else { s.active_tab = 0u64 }
-    let _ = s.channels.remove(ch);
+    let _ = s.channels.remove(ch.clone());
+    let _ = s.composers.remove(ch.clone());
+    if s.user_window.open { rebuild_user_window(mut s) }
     s.pending_save = true
-    toast(mut s, cat2(cat2("Left #", ch), ""));
+    toast(mut s, cat2("Left ", ch));
 }
 
 // ---------------------------------------------------------------------------
 // Image uploads and side effects on the UI thread
 // ---------------------------------------------------------------------------
 
-fn process_uploads(mut s: AppState, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+fn sync_pointer_cursor(s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost } {
+    let cursor = if read_hover_probe_pointer(s) { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default }
+    let _ = r.with_window(AppWin.Main, |mut w| { let _ = w.set_cursor(cursor) })
+}
+
+fn evict_image(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) -> bool needs { ui.WindowHost } {
+    let mut_pick: str = ""
+    let mut_old: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+    for key in s.images.keys_view() {
+        let mut_visible = false
+        for vis in s.visible_images { if vis == key { mut_visible = true; break } }
+        if mut_visible { continue }
+        if s.images.get_view(key) is .Some(img) {
+            if img.used_ms < mut_old { mut_old = img.used_ms; mut_pick = key.clone() }
+        }
+    }
+    if mut_pick.len == 0u64 { return false }
+    let removed_opt = s.images.remove(mut_pick.clone())
+    if removed_opt is .Some(removed) {
+        if !removed.id.is_none() {
+            let id = removed.id
+            r.with_window(AppWin.Main, |mut w| { w.release_image(id) })
+        }
+        return true
+    }
+    false
+}
+
+fn process_uploads(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost } {
     if s.pending_uploads.len() == 0u64 { return }
     let ups = std.mem.replace(mut s.pending_uploads, Vec.new<PendingImage>())
-    for up in ups {
+    for up in move ups {
         let key = up.key.clone()
+        while s.images.len() >= MAX_EMOTE_IMAGES {
+            if !evict_image(mut s, mut r) { break }
+        }
+        if s.images.len() >= MAX_EMOTE_IMAGES {
+            // Every slot is holding a currently visible emote; wait for a slot instead of dropping it.
+            s.pending_uploads.push(move up)
+            continue
+        }
         let pxw = up.w.to_u64()
         let pxh = up.h.to_u64()
-        let frames = up.frames
-        let ids: Vec<ui.ImageId> = []
+        let pixels: Vec<Vec<u8>> = []
         let delays: Vec<u32> = []
-        r.with_window(ui.app.MAIN, |mut w| {
-            for f in frames {
-                let id = w.upload_image(f.pixels.view_of(), pxw, pxh)
-                ids.push(id)
-                delays.push(f.delay_ms)
-            }
+        for f in up.frames {
+            pixels.push(f.pixels.clone())
+            delays.push(f.delay_ms)
+        }
+        if pixels.len() == 0u64 { continue }
+        let uploaded: Vec<ui.ImageId> = []
+        r.with_window(AppWin.Main, |mut w| {
+            uploaded.push(w.upload_image(pixels[0u64].view_of(), pxw, pxh))
         })
-        s.images.insert(key, EmoteImage { w: up.w, h: up.h, frames: ids, delays })
+        if uploaded.len() == 0u64 || uploaded[0u64].is_none() {
+            let _ = s.failed_images.insert(key)
+            continue
+        }
+        s.images.insert(key, EmoteImage {
+            w: up.w, h: up.h, id: uploaded[0u64],
+            delays, pixels, anim_frame: 0u64, used_ms: s.frame_count,
+        })
     }
 }
 
-fn run_effects(mut s: AppState, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
+fn process_image_animations(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost } {
+    let visible = s.visible_images.clone()
+    let anim_ms = s.anim_ms
+    for key in visible {
+        let mut_due = false
+        let mut_idx: u64 = 0u64
+        let mut_old_id = ui.ImageId.none()
+        let mut_pixels: Vec<u8> = []
+        let mut_pxw: u64 = 0u64
+        let mut_pxh: u64 = 0u64
+        if s.images.get_view(key.clone()) is .Some(img) {
+            if img.pixels.len() <= 1u64 || img.delays.len() != img.pixels.len() { continue }
+            let total: u64 = 0u64
+            for d in img.delays {
+                let dd: u64 = if d < 20u32 { 80u64 } else { d.to_u64() }
+                total += dd
+            }
+            if total == 0u64 { continue }
+            let pos = anim_ms % total
+            let acc: u64 = 0u64
+            let idx: u64 = 0u64
+            for i in 0..img.delays.len() {
+                let d = img.delays[i]
+                let dd: u64 = if d < 20u32 { 80u64 } else { d.to_u64() }
+                if pos < acc + dd { idx = i; break }
+                acc += dd
+            }
+            if idx != img.anim_frame {
+                mut_due = true
+                mut_idx = idx
+                mut_old_id = img.id
+                mut_pixels = img.pixels[idx].clone()
+                mut_pxw = img.w.to_u64()
+                mut_pxh = img.h.to_u64()
+            }
+        }
+        if !mut_due { continue }
+        let replaced: Vec<ui.ImageId> = []
+        r.with_window(AppWin.Main, |mut w| {
+            replaced.push(w.replace_image(mut_old_id, mut_pixels.view_of(), mut_pxw, mut_pxh))
+        })
+        if replaced.len() > 0u64 && !replaced[0u64].is_none() {
+            let new_id = replaced[0u64]
+            let _ = s.images.modify(key, |mut img| { img.id = new_id; img.anim_frame = mut_idx })
+        } else {
+            let _ = s.images.modify(key, |mut img| { img.anim_frame = mut_idx })
+        }
+    }
+}
+
+fn run_effects(mut s: AppState, ready: bool, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, MacChrome } {
+    MacChrome.align_traffic_lights(18.0)
+    if s.pending_focus_app {
+        s.pending_focus_app = false
+        MacChrome.focus_app()
+    }
     let _ = r
     // Desktop notifications.
     if s.pending_note {
@@ -899,13 +1156,10 @@ fn run_effects(mut s: AppState, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { 
         let _ = try { ui.desktop.open_url(url)? } catch { _ => () }
     }
     // Settings save.
-    if s.pending_save {
+    // Keep legacy settings intact until the daemon has migrated them.
+    if ready && s.pending_save {
         s.pending_save = false
         save_settings_and_layout(s)
-    }
-    if s.pending_account_save {
-        s.pending_account_save = false
-        save_account(s)
     }
     // Export settings.
     if s.pending_export {
@@ -940,6 +1194,7 @@ fn run_effects(mut s: AppState, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { 
                 toast(mut s, "Import failed".clone())
             } else {
                 s.settings = imported.sanitized()
+                queue_rules(mut s)
                 refresh_settings_inputs(mut s)
                 s.pending_save = true
                 s.settings_msg = "Settings imported.".clone()
@@ -949,101 +1204,389 @@ fn run_effects(mut s: AppState, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { 
     }
 }
 
+fn sync_chat_panes(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>, measure: bool) needs { ui.WindowHost, MacChrome } {
+    let dirty = false
+    if r.find_slot(AppWin.Main) is .Some(ix) {
+        let leased = r.take_slot(ix)
+        if move leased is .Some(lw) {
+            defer r.restore_slot(ix, move lw)
+            let vp = lw.session.scene.vp()
+            let vp_w = vp.w
+            let vp_h = vp.h
+            // The host window may already have a new size while EV_RESIZE sits in the queue.
+            // Sync the chat lists to it before the queued redraw so growing/scrolling rows fill
+            // the new viewport on the first frame instead of lagging one draw behind.
+            let packed = MacChrome.window_size()
+            if packed != 0u64 {
+                let hw = (packed >> 32).to_u32().to_f32() / 16.0
+                let hh = (packed & 0xFFFF_FFFFu64).to_u32().to_f32() / 16.0
+                if hw >= 10.0 && hh >= 10.0 {
+                    vp_w = hw
+                    vp_h = hh
+                }
+            }
+            let ti = active_tab_index(s)
+            if ti < s.tabs.len() {
+                let n = s.tabs[ti].panes.len()
+                if n > 0u64 {
+                    let main_h = vp_h - 44.0
+                    let pane_h = if n > 1u64 { (main_h - 8.0 * (n - 1u64).to_f32()) / n.to_f32() } else { main_h }
+                    let view_h = pane_chat_view_h(pane_h)
+                    let content_w = if vp_w > 56.0 { vp_w - 16.0 } else { 40.0 }
+                    let font_pt = s.settings.font_pt
+                    let timestamps = s.settings.timestamps
+                    for pi in 0..n {
+                        let sid = chat_scroll_id(pi)
+                        let ch = s.tabs[ti].panes[pi].channel.clone()
+                        let cs = s.channels.remove(ch.clone()) ?? ChannelState {}
+                        let measured = false
+                        if measure {
+                            // Measure the rows declared in the frame that was just drawn and feed
+                            // their real heights back before reconciling the scene's scroll offset,
+                            // so an estimate difference cannot look like a user scroll.
+                            if lw.session.scene.slab.v.decl.find(sid) is .Some(node) {
+                                let decl = lw.session.scene.slab.v.decl
+                                let laid = lw.session.scene.slab.laid
+                                if measure_chat_pane(mut s.tabs[ti].panes[pi], decl, laid, node) {
+                                    measured = true
+                                    dirty = true
+                                }
+                            }
+                            let off = lw.session.scene.scroll_of(sid)
+                            let was_pinned = s.tabs[ti].panes[pi].chat_scene_scroll >= CHAT_BOTTOM_PIN_SENTINEL * 0.5f32
+                            let range_opt = lw.session.scene.scroll_range_of(sid)
+                            if was_pinned && off >= CHAT_BOTTOM_PIN_SENTINEL * 0.5f32 {
+                                // Layout has not clamped the bottom-pin sentinel yet; keep waiting.
+                            } else if range_opt is .Some(range) {
+                                if was_pinned && off >= range.most - 0.5f32 {
+                                    // `fit_scrolls` clamped our sentinel to the exact bottom.
+                                    s.tabs[ti].panes[pi].chat_scene_scroll = off
+                                } else if observe_chat_scroll(mut s.tabs[ti].panes[pi], cs, off, range.most) {
+                                    dirty = true
+                                }
+                            } else if was_pinned {
+                                s.tabs[ti].panes[pi].chat_scene_scroll = off
+                            } else {
+                                let most = chat_max_scroll(s.tabs[ti].panes[pi])
+                                if observe_chat_scroll(mut s.tabs[ti].panes[pi], cs, off, most) { dirty = true }
+                            }
+                        }
+                        let synced = sync_chat_pane(mut s.tabs[ti].panes[pi], cs, content_w, view_h, font_pt, timestamps)
+                        let target = chat_anchor_scroll(s.tabs[ti].panes[pi], cs)
+                        let max_scroll = chat_max_scroll(s.tabs[ti].panes[pi])
+                        let has_rows = s.tabs[ti].panes[pi].chat_heights.len() > 0u64
+                        s.channels.insert(ch, move cs)
+                        if synced { dirty = true }
+                        // Apply the anchor to the real scroll container. While anchored to Bottom,
+                        // push a finite sentinel ahead of any rebuild so `Ephemera.fit_scrolls`
+                        // clamps straight to the true laid-out `range.most` before painting (no
+                        // 1-frame jump from rough row-height estimates during resize or reflow).
+                        let is_bottom = s.tabs[ti].panes[pi].chat_anchor is .Bottom
+                        let cur = lw.session.scene.scroll_of(sid)
+                        let already_pinned = cur >= CHAT_BOTTOM_PIN_SENTINEL * 0.5f32
+                        if is_bottom {
+                            if !has_rows || view_h <= 0.0 {
+                                if already_pinned {
+                                    let now = lw.session.scene.now_ns
+                                    let _ = lw.session.scene.eph.scroll_by(sid, 0.0 - cur, 0.0, now)
+                                }
+                            } else {
+                                let scene_most = match lw.session.scene.scroll_range_of(sid) {
+                                    .Some(range) => range.most
+                                    .None => max_scroll
+                                }
+                                let vp_changed = std.f32.abs(vp.w - vp_w) > 0.01f32 || std.f32.abs(vp.h - vp_h) > 0.01f32
+                                let off_tail = !already_pinned && std.f32.abs(scene_most - cur) > 0.5f32
+                                let need_pin = synced || measured || vp_changed || off_tail || (!measure && lw.session.dirty)
+                                if need_pin && !already_pinned {
+                                    let now = lw.session.scene.now_ns
+                                    let _ = lw.session.scene.eph.scroll_by(sid, CHAT_BOTTOM_PIN_SENTINEL - cur, CHAT_BOTTOM_PIN_SENTINEL, now)
+                                    dirty = true
+                                }
+                            }
+                        } else {
+                            let delta = target - cur
+                            if std.f32.abs(delta) > 0.01f32 {
+                                let now = lw.session.scene.now_ns
+                                if lw.session.scene.eph.scroll_by(sid, delta, max_scroll, now) { dirty = true }
+                            }
+                        }
+                        let actual = lw.session.scene.scroll_of(sid)
+                        let list_y = if is_bottom { target } else { actual }
+                        let old = s.tabs[ti].panes[pi].chat_list.offset()
+                        let _ = s.tabs[ti].panes[pi].chat_list.scroll_to(ui.engine.units(list_y))
+                        if s.tabs[ti].panes[pi].chat_list.offset() != old { dirty = true }
+                        s.tabs[ti].panes[pi].chat_scene_scroll = actual
+                        let at = s.tabs[ti].panes[pi].chat_list.shown()
+                        s.tabs[ti].panes[pi].chat_render_first = at.first
+                        s.tabs[ti].panes[pi].chat_render_end = at.end
+                    }
+                }
+            }
+        }
+    }
+    sync_hover_tip(mut s)
+    if dirty { r.invalidate(AppWin.Main) }
+}
+
+/// Desktop window keys: the main chat window, the floating transparent tooltip HUD and the
+/// session profile window opened by clicking a chatter's name.
+@derive(Copy, Eq, Show)
+pub enum AppWin { Main, Tooltip, User }
+
+fn sync_tooltip_window(mut s: AppState, mut r: ui.app.Runner<AppWin, Msg>) needs { ui.WindowHost, MacChrome } {
+    if !s.hover_external { return }
+    let prev_vis = s.tooltip_win.visible
+    let hover_state = MacChrome.window_hover_ok()
+    s.tooltip_win.pointer_inside = hover_state == 1u32
+    if hover_state == 0u32 {
+        // Window is hidden, minimized, or on another Space: dismiss immediately without lingering.
+        if s.hover_tip.phase != HOVER_TIP_HIDDEN {
+            s.hover_tip.phase = HOVER_TIP_HIDDEN
+            s.hover_tip.elapsed_ms = 0u64
+            s.hover_tip.card = HoverCard {}
+            store_hover_probe(s, HoverCard {})
+        }
+        s.tooltip_win.visible = false
+        s.tooltip_win.last_phase = HOVER_TIP_HIDDEN
+        if prev_vis { r.invalidate(AppWin.Tooltip) }
+        return
+    }
+    if hover_state == 2u32 {
+        // Pointer left the window (or moved onto a covering window): let an open or already-exiting
+        // tooltip finish its fade/slide-out instead of snapping the panel shut.
+        store_hover_probe(s, HoverCard {})
+        if s.hover_tip.phase == HOVER_TIP_WAIT {
+            s.hover_tip.phase = HOVER_TIP_HIDDEN
+            s.hover_tip.elapsed_ms = 0u64
+            s.hover_tip.card = HoverCard {}
+        } else if s.hover_tip.phase == HOVER_TIP_SHOWN || s.hover_tip.phase == HOVER_TIP_HOLD {
+            s.hover_tip.phase = HOVER_TIP_OUT
+            s.hover_tip.elapsed_ms = 0u64
+        }
+    }
+    let phase = s.hover_tip.phase
+    let want_vis = (phase == HOVER_TIP_SHOWN || phase == HOVER_TIP_HOLD || phase == HOVER_TIP_OUT)
+        && s.hover_tip.card.kind != HOVER_NONE
+        && (s.modal is Modal.None)
+        && !s.tab_menu_open
+    if !want_vis {
+        s.tooltip_win.visible = false
+        s.tooltip_win.last_phase = phase
+        if prev_vis { r.invalidate(AppWin.Tooltip) }
+        return
+    }
+    let vis_rects: Vec<ui.Rect> = []
+    let _ = r.with_window(AppWin.Main, |w| {
+        if w.window_display() is .Some(d) {
+            vis_rects.push(d.visible_rect())
+        } else if w.display_at_pointer() is .Some(d) {
+            vis_rects.push(d.visible_rect())
+        }
+    })
+    let vis = if vis_rects.len() > 0u64 {
+        vis_rects[0u64]
+    } else {
+        ui.Rect.new(-10000.0f32, -10000.0f32, 20000.0f32, 20000.0f32)
+    }
+    let tl_x = MacChrome.window_top_left_x()
+    let tl_y = MacChrome.window_top_left_y()
+    let next = compute_tooltip_layout(s, s.hover_tip.card, tl_x, tl_y, vis)
+    let dirty = !prev_vis
+        || s.tooltip_win.last_phase != phase
+        || s.tooltip_win.last_key != s.hover_tip.card.key
+        || s.tooltip_win.card_w != next.card_w
+        || s.tooltip_win.card_h != next.card_h
+        || s.tooltip_win.on_left != next.on_left
+        || s.tooltip_win.below_side != next.below_side
+    s.tooltip_win.visible = true
+    s.tooltip_win.origin_x = next.origin_x
+    s.tooltip_win.origin_y = next.origin_y
+    s.tooltip_win.win_w = next.win_w
+    s.tooltip_win.win_h = next.win_h
+    s.tooltip_win.card_w = next.card_w
+    s.tooltip_win.card_h = next.card_h
+    s.tooltip_win.on_left = next.on_left
+    s.tooltip_win.below_side = next.below_side
+    s.tooltip_win.last_key = s.hover_tip.card.key.clone()
+    s.tooltip_win.last_phase = phase
+
+    // Mirror the single hovered emote/badge texture (and its current animation frame) into the
+    // tooltip window's own Metal renderer.
+    let url = s.hover_tip.card.url.clone()
+    if url.len > 0u64 {
+        let need_up = false
+        let up_frame: u64 = 0u64
+        let up_w: u64 = 0u64
+        let up_h: u64 = 0u64
+        let up_pixels: Vec<u8> = []
+        if s.images.get_view(url.clone()) is .Some(img) {
+            if img.pixels.len() > 0u64 {
+                let fi = if img.anim_frame < img.pixels.len() { img.anim_frame } else { 0u64 }
+                if s.tooltip_win.img_url != url || s.tooltip_win.img_id.is_none() || s.tooltip_win.img_frame != fi {
+                    need_up = true
+                    up_frame = fi
+                    up_w = img.w.to_u64()
+                    up_h = img.h.to_u64()
+                    up_pixels = img.pixels[fi].clone()
+                }
+            }
+        }
+        if need_up {
+            let old_id = s.tooltip_win.img_id
+            let out_ids: Vec<ui.ImageId> = []
+            let _ = r.with_window(AppWin.Tooltip, |mut w| {
+                if old_id.is_none() {
+                    out_ids.push(w.upload_image(up_pixels.view_of(), up_w, up_h))
+                } else {
+                    out_ids.push(w.replace_image(old_id, up_pixels.view_of(), up_w, up_h))
+                }
+            })
+            if out_ids.len() > 0u64 && !out_ids[0u64].is_none() {
+                s.tooltip_win.img_url = url
+                s.tooltip_win.img_id = out_ids[0u64]
+                s.tooltip_win.img_frame = up_frame
+                dirty = true
+            }
+        }
+    } else if s.tooltip_win.img_url.len > 0u64 {
+        let old_id = s.tooltip_win.img_id
+        if !old_id.is_none() {
+            let _ = r.with_window(AppWin.Tooltip, |mut w| { w.release_image(old_id) })
+        }
+        s.tooltip_win.img_url = ""
+        s.tooltip_win.img_id = ui.ImageId.none()
+        s.tooltip_win.img_frame = 0u64
+        dirty = true
+    }
+    if dirty { r.invalidate(AppWin.Tooltip) }
+}
+
 // ---------------------------------------------------------------------------
 // Runner shell and entry point
 // ---------------------------------------------------------------------------
 
-fn shell(_s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window(ui.app.MAIN, "Blood Chat", 520.0, 860.0)
-    sh.every("tick", std.time.millis(50), .Tick)
+fn sync_tooltip_pointer(mut s: AppState) needs { MacChrome } {
+    if !s.hover_external { return }
+    let inside = MacChrome.window_hover_ok() == 1u32
+    s.tooltip_win.pointer_inside = inside
+    if !inside {
+        store_hover_probe(s, HoverCard {})
+    }
+}
+
+fn draw_app(w: AppWin, s: AppState, mut v: ui.View<Msg>) {
+    match w {
+        .Main => draw_main(ui.app.MAIN, s, mut v)
+        .Tooltip => draw_tooltip_window(s, mut v)
+        .User => draw_user_window(s, mut v)
+    }
+}
+
+fn shell(s: AppState, mut sh: ui.app.Shell<AppWin, Msg>) {
+    sh.window_with(AppWin.Main, "Blood Chat", main_window_spec(s.window_geom))
+    // Attach on_close directly to the main window before declaring the other windows.
     sh.on_close(.Quit)
+    if s.hover_external {
+        let tw = s.tooltip_win
+        sh.window_with(AppWin.Tooltip, "", ui.app.WindowSpec {
+            kind: .OverlayHud {
+                size: ui.Size.new(tw.win_w, tw.win_h),
+                origin: .Some(ui.app.Point.new(tw.origin_x, tw.origin_y)),
+                ignores_mouse: true,
+                level: ui.WindowLevel.PopUp,
+                close: ui.app.ClosePolicy.Hide,
+                visible: tw.visible,
+            },
+        })
+    }
+    if s.user_window.open {
+        let title = cat2("Blood Chat - @", s.user_window.login.clone())
+        sh.window_with(AppWin.User, title, ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size.new(420.0, 580.0),
+                min: .Some(ui.Size.new(300.0, 360.0)),
+            },
+        })
+        sh.on_close(.CloseUserWindow)
+    }
+    sh.every("tick", std.time.millis(50), .Tick)
+    // Only arm the frame-rate scroll timer while a smooth scroll is in flight.
+    if chat_scroll_anim_active(s) || chat_jump_anim_active(s) { sh.every("scroll_anim", std.time.millis(16), .ScrollAnim) }
     sh.on_quit(.Quit)
 }
 
 pub fn main() -> u8 {
-    provide { IrcTls, http.Client.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    let role = provide { std.sys.SystemEnv } { std.sys.Env.arg(0) ?? "" }
+    if role == "--daemon" {
+        return provide { LocalHost, IrcTls, http.Client.Host } { daemon_role() }
+    }
+    if role == "--stop" {
+        return provide { LocalHost, std.sys.Host } { stop_daemon() }
+    }
+    provide { LocalHost, std.sys.Host, std.tasks.PoolTasks, MacChrome, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         ensure_dir(config_dir())
-        ensure_dir(data_dir())
-        ensure_dir(logs_dir())
-        let settings = load_settings()
-        let layout = load_layout()
-        let account = load_account()
-        let state = init_state(settings, layout, account)
+        let state = init_client(load_settings(), load_layout())
+        state.window_geom = load_window_geometry()
+        state.window_saved = state.window_geom
+        state.follow_joined = true
+        state.hover_external = std.os.target_os() == 1
+        reset_projection(mut state)
         refresh_settings_inputs(mut state)
         let env_cid = std.sys.Env.var("BLOOD_CHAT_CLIENT_ID") ?? ""
-        if state.client_id_input.value.len == 0u64 {
-            let cid = if state.account_client_id.len > 0u64 { state.account_client_id.clone() } else { env_cid }
-            state.client_id_input.set(cid)
-        }
-        let log_dir = logs_dir()
-        let cmd_q = std.sync.Shared.new_mutex(Vec.new<UiCmd>())
-        let send_q = std.sync.Shared.new_mutex(Vec.new<SendCmd>())
-        let meta_q = std.sync.Shared.new_mutex(Vec.new<MetaCmd>())
-        let img_q = std.sync.Shared.new_mutex(Vec.new<ImageCmd>())
-        let auth_q = std.sync.Shared.new_mutex(Vec.new<AuthCmd>())
-        let evt_q = std.sync.Shared.new_mutex(Vec.new<UiEvent>())
+        state.client_id_input.set(if env_cid.len > 0 { env_cid } else { DEFAULT_CLIENT_ID.clone() })
+        let box = std.sync.Shared.new_mutex(Mailbox {})
         let quit = std.sync.Shared.new_atomic<bool>(false)
-        // Initial worker requests.
-        for ch in state.joined { cmd_q.with_mutex { mut items => items.push(UiCmd.Join { channel: ch.clone() }) } }
-        meta_q.with_mutex { mut items => items.push(MetaCmd.Globals) }
-        if state.account_token.len > 0u64 {
-            let tok = state.account_token.clone()
-            let cid = state.account_client_id.clone()
-            auth_q.with_mutex { mut items => items.push(AuthCmd.Token { token: tok.clone(), client_id: cid }) }
-            if state.account_login.len > 0u64 {
-                let login = state.account_login.clone()
-                send_q.with_mutex { mut items => items.push(SendCmd.Auth { token: tok, login }) }
-            }
-        }
+        let dir = runtime_dir()
+        let path = socket_path()
+        ensure_dir(data_dir())
         let rc = scope {
-            let t_irc = fork {
-                let a = cmd_q.share(); let b = evt_q.share(); let c = meta_q.share(); let q = quit.share()
-                irc_worker(a, b, c, q, log_dir.clone())
-                q.release_atomic(); c.release_mutex(); b.release_mutex(); a.release_mutex()
+            let link = fork {
+                let m = box.share()
+                let q = quit.share()
+                ipc_worker(dir, path, m, q)
+                q.release_atomic()
+                m.release_mutex()
             }
-            let t_writer = fork {
-                let a = send_q.share(); let b = evt_q.share(); let q = quit.share()
-                writer_worker(a, b, q)
-                q.release_atomic(); b.release_mutex(); a.release_mutex()
-            }
-            let t_meta = fork {
-                let a = meta_q.share(); let b = evt_q.share(); let q = quit.share()
-                meta_worker(a, b, q)
-                q.release_atomic(); b.release_mutex(); a.release_mutex()
-            }
-            let t_img1 = fork {
-                let a = img_q.share(); let b = evt_q.share(); let q = quit.share()
-                image_worker(a, b, q)
-                q.release_atomic(); b.release_mutex(); a.release_mutex()
-            }
-            let t_img2 = fork {
-                let a = img_q.share(); let b = evt_q.share(); let q = quit.share()
-                image_worker(a, b, q)
-                q.release_atomic(); b.release_mutex(); a.release_mutex()
-            }
-            let t_auth = fork {
-                let a = auth_q.share(); let b = evt_q.share(); let q = quit.share()
-                auth_worker(a, b, q)
-                q.release_atomic(); b.release_mutex(); a.release_mutex()
-            }
-            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            let child: u32 = 0
+            let ready = false
+            let r = ui.app.Runner.open<AppWin, Msg>()
             defer r.close()
+            let fonts = ui.app.FontSet.new()
+            let fdir = fonts_dir()
+            fonts.add(FACE_INTER_440, cat2(fdir.clone(), "/Inter-440.ttf"))
+            fonts.add(FACE_INTER_500, cat2(fdir.clone(), "/Inter-500.ttf"))
+            fonts.add(FACE_INTER_530, cat2(fdir.clone(), "/Inter-530.ttf"))
+            r.set_fonts(move fonts)
             let running = true
             while running {
-                if !r.next(mut state, shell, draw_main, |mut s, move msg, mut cmds| { update(mut s, move msg, mut cmds, cmd_q, send_q, img_q, auth_q, evt_q) }) { running = false; break }
+                sync_tooltip_pointer(mut state)
+                sync_chat_panes(mut state, mut r, false)
+                if !r.next(mut state, shell, draw_app, |mut s, move msg, mut cmds| { desktop_update(mut s, move msg, mut cmds, box, mut ready) }) {
+                    sync_window_geometry(mut state, true)
+                    running = false
+                    break
+                }
+                sync_window_geometry(mut state, false)
+                sync_tooltip_pointer(mut state)
+                sync_pointer_cursor(state, mut r)
+                sync_chat_panes(mut state, mut r, true)
                 process_uploads(mut state, mut r)
-                run_effects(mut state, mut r)
+                process_image_animations(mut state, mut r)
+                sync_tooltip_window(mut state, mut r)
+                run_effects(mut state, ready, mut r)
+                if child > 0 && LocalHost.reap(child) != 0 { child = 0 }
+                if (box.with_mutex { mut m => std.mem.replace(mut m.launch, false) }) && child == 0 {
+                    child = spawn_daemon()
+                }
+                if ready { send_desktop(mut state, box) }
             }
             quit.with { q => q.store(true, .Relaxed) }
-            let _ = std.tasks.Task.join(move t_irc)
-            let _ = std.tasks.Task.join(move t_writer)
-            let _ = std.tasks.Task.join(move t_meta)
-            let _ = std.tasks.Task.join(move t_img1)
-            let _ = std.tasks.Task.join(move t_img2)
-            let _ = std.tasks.Task.join(move t_auth)
+            let _ = std.tasks.Task.join(move link)
             0u8
         }
-        cmd_q.release_mutex(); send_q.release_mutex(); meta_q.release_mutex(); img_q.release_mutex(); auth_q.release_mutex(); evt_q.release_mutex(); quit.release_atomic()
+        box.release_mutex()
+        quit.release_atomic()
         rc
     }
 }

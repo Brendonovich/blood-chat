@@ -1,0 +1,62 @@
+namespace blood_chat
+
+// Store the original encoded response, including all animation frames.
+// Serial numbers name a bounded ring; the header detects slot reuse.
+const ASSET_SLOTS: u64 = 128
+const MAX_ASSET: u64 = 2000000
+
+struct Download {
+    key: str
+    bytes: Vec<u8>
+}
+
+struct AssetRef {
+    key: str
+    serial: u64
+    size: u64
+}
+
+fn asset_path(dir: str, serial: u64) -> str {
+    cat2(dir, "/asset-${serial % ASSET_SLOTS}")
+}
+
+fn publish_assets(mut d: DaemonState, dir: str) needs { std.sys.Fs } {
+    let downloads = std.mem.replace(mut d.downloads, Vec.new<Download>())
+    for item in move downloads {
+        let key = item.key
+        let _ = d.requested_images.remove(key.clone())
+        d.asset_serial += 1
+        let serial = d.asset_serial
+        let size = item.bytes.len()
+        let content = std.bytes.Bytes.with_capacity(size + 32)
+        content.push_bytes("${serial}\n")
+        content.push_bytes(item.bytes.view_of())
+        if d.assets.len() == ASSET_SLOTS { let _ = try d.assets.remove(0) }
+        if size > 0 && size <= MAX_ASSET && write_private_bytes(asset_path(dir, serial), content.view_of()) {
+            d.assets.push(AssetRef { key: key.clone(), serial, size })
+            route(mut d, .Asset { key, serial, size })
+        } else {
+            route(mut d, .ImageFailed { key })
+        }
+    }
+}
+
+fn read_asset(dir: str, key: str, serial: u64, size: u64) -> ServerEvent needs { std.sys.Fs } {
+    let failed = ServerEvent.ImageFailed { key: key.clone() }
+    if size == 0 || size > MAX_ASSET { return failed }
+    let path = asset_path(dir, serial)
+    let header = "${serial}\n"
+    let stat = try { std.sys.Fs.stat(path)? } catch { _ => return failed }
+    if stat.len != size + header.len { return failed }
+    let content = try { std.sys.Fs.read(path)? } catch { _ => return failed }
+    if content.len() != stat.len { return failed }
+    for i in 0..header.len {
+        if content[i] != header.byte(i) { return failed }
+    }
+    let body = content.view_of()[header.len..content.len()].to_vec()
+    if decode_frames(body) is .Some(pair) {
+        let (w, h, frames) = pair
+        return .Image { key: key.clone(), w, h, frames }
+    }
+    failed
+}

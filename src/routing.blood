@@ -1,0 +1,305 @@
+namespace blood_chat
+
+// One FIFO per connection. All dispatch runs on the core thread; enqueue a
+// complete snapshot before the next worker event can be reduced.
+struct ClientFeed {
+    id: str
+    ready: bool = false
+    inbox: Vec<ServerEvent> = []
+    images: Set<str> = Set.new()
+}
+
+fn feed_index(d: DaemonState, id: str) -> Option<u64> {
+    for i in 0..d.clients.len() {
+        if d.clients[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn drain_events(mut d: DaemonState, id: str) -> Vec<ServerEvent> {
+    if feed_index(d, id) is .Some(i) {
+        return std.mem.replace(mut d.clients[i].inbox, Vec.new<ServerEvent>())
+    }
+    []
+}
+
+fn watches(d: DaemonState, id: str, ch: str) -> bool {
+    if d.watches.get_view(id) is .Some(list) { return joined_contains(list, ch) }
+    false
+}
+
+fn route(mut d: DaemonState, move ev: ServerEvent) {
+    let channel = match ev {
+        .Message { msg } => msg.channel.clone(),
+        .EmoteSet { channel, .. } | .BadgeSet { channel, .. } => channel.clone(),
+        .Live { channel, .. } => if account_index(d, channel) is .Some(_) { "" } else { channel.clone() },
+        _ => "",
+    }
+    let last: Option<u64> = .None
+    for i in 0..d.clients.len() {
+        if !d.clients[i].ready { continue }
+        if channel.len > 0 && !watches(d, d.clients[i].id, channel) { continue }
+        if ev is .AuthBrowser { .. } | .DeviceCode { .. } | .AuthFail { .. } {
+            if !d.login_started || d.clients[i].id != d.auth_owner { continue }
+        }
+        if ev is .Asset { key, .. } | .Image { key, .. } | .ImageFailed { key } {
+            if !d.clients[i].images.contains(key) { continue }
+            let _ = d.clients[i].images.remove(key.clone())
+        }
+        // Move the final copy, especially for large pixel buffers.
+        if last is .Some(prev) { d.clients[prev].inbox.push(ev.clone()) }
+        last = .Some(i)
+    }
+    if last is .Some(i) { d.clients[i].inbox.push(move ev) }
+}
+
+fn snapshot_emotes(mut out: Vec<ServerEvent>, ch: str, provider: u8, items: Map<str, EmoteDef>) {
+    let scope = if ch.len == 0 { SCOPE_GLOBAL } else { SCOPE_CHANNEL }
+    let batch: Vec<EmoteDef> = []
+    for key in items.keys_view() {
+        if items.get_view(key) is .Some(e) { batch.push(e.to_owned()) }
+        if batch.len() == 256 {
+            let emotes = std.mem.replace(mut batch, Vec.new<EmoteDef>())
+            out.push(.EmoteSet { channel: ch.clone(), provider, scope, emotes })
+        }
+    }
+    if batch.len() > 0 { out.push(.EmoteSet { channel: ch.clone(), provider, scope, emotes: move batch }) }
+}
+
+fn snapshot_badges(mut out: Vec<ServerEvent>, ch: str, items: Map<str, BadgeDef>) {
+    let batch: Vec<BadgeDef> = []
+    for key in items.keys_view() {
+        if items.get_view(key) is .Some(b) { batch.push(b.to_owned()) }
+        if batch.len() == 256 {
+            let badges = std.mem.replace(mut batch, Vec.new<BadgeDef>())
+            out.push(.BadgeSet { channel: ch.clone(), badges })
+        }
+    }
+    if batch.len() > 0 { out.push(.BadgeSet { channel: ch.clone(), badges: move batch }) }
+}
+
+fn snapshot(d: DaemonState, ch: str) -> Vec<ServerEvent> {
+    let out: Vec<ServerEvent> = []
+    out.push(.SnapshotBegin { channel: ch.clone() })
+    if ch.len == 0 {
+        out.push(.Rules { highlights: d.highlights.clone(), ignores: d.ignores.clone() })
+        out.push(.Status { text: d.status_text.clone(), online: d.online })
+        out.push(.ChannelsChanged { joined: d.joined.clone() })
+        out.push(account_snapshot(d, false, false, false))
+        for acc in d.accounts {
+            let key = std.text.ascii_lower_str(acc.login.clone())
+            if d.display_names.get_view(key) is .Some(name) {
+                out.push(.Live { channel: key.clone(), live: false, display: name.to_owned() })
+            }
+        }
+        snapshot_emotes(mut out, ch, PROV_BTTV, d.meta.emotes_global_bttv)
+        snapshot_emotes(mut out, ch, PROV_FFZ, d.meta.emotes_global_ffz)
+        snapshot_emotes(mut out, ch, PROV_STV, d.meta.emotes_global_stv)
+        snapshot_emotes(mut out, ch, PROV_TWITCH, d.meta.emotes_global_twitch)
+        snapshot_badges(mut out, ch, d.meta.badges_global)
+    } else if d.channels.get_view(ch) is .Some(cs) {
+        let display = if d.display_names.get_view(ch) is .Some(name) { name.to_owned() } else { "" }
+        let total = cs.messages.len()
+        let start = if total > HISTORY_PAGE { total - HISTORY_PAGE } else { 0u64 }
+        let history: Vec<ChatMessage> = []
+        for i in start..total { history.push(cs.messages[i].clone()) }
+        out.push(.ChannelState { channel: ch.clone(), room_id: cs.room_id.clone(), live: cs.live, display, history, has_older: start > 0u64 })
+        if d.meta.emotes_channel.get_view(ch) is .Some(ce) {
+            snapshot_emotes(mut out, ch, PROV_BTTV, ce.bttv)
+            snapshot_emotes(mut out, ch, PROV_FFZ, ce.ffz)
+            snapshot_emotes(mut out, ch, PROV_STV, ce.stv)
+            snapshot_emotes(mut out, ch, PROV_TWITCH, ce.twitch)
+        }
+        if d.meta.badges_channel.get_view(ch) is .Some(cb) { snapshot_badges(mut out, ch, cb.sets) }
+    }
+    out.push(.SnapshotEnd { channel: ch.clone() })
+    out
+}
+
+fn enqueue_snapshot(mut d: DaemonState, i: u64, ch: str) {
+    let events = snapshot(d, ch)
+    for ev in move events { d.clients[i].inbox.push(move ev) }
+}
+
+fn change_subscription(mut d: DaemonState, w: WorkerQueues, move cmd: CoreCommand) {
+    if subscription(mut d, move cmd) is .Some(edge) {
+        match edge {
+            .Start { channel } => w.cmd_q.with_mutex { mut q => q.push(.Join { channel: channel.clone() }) },
+            .Stop { channel } => w.cmd_q.with_mutex { mut q => q.push(.Leave { channel: channel.clone() }) },
+        }
+    }
+}
+
+fn watch_channel(mut d: DaemonState, w: WorkerQueues, i: u64, raw: str, replay: bool) {
+    let ch = normalize_channel(raw)
+    if ch.len == 0 {
+        d.clients[i].inbox.push(.Error { command_id: 0, message: "Invalid channel" })
+        return
+    }
+    let id = d.clients[i].id.clone()
+    if !watches(d, id, ch) {
+        change_subscription(mut d, w, .Watch { client: id, channel: ch.clone() })
+    } else if !replay { return }
+    enqueue_snapshot(mut d, i, ch)
+}
+
+fn cancel_login(mut d: DaemonState, w: WorkerQueues, id: str) {
+    if d.auth_owner != id { return }
+    d.auth_owner = ""
+    d.auth_waiting = false
+    d.cancelling_login = true
+    w.auth_q.with_mutex { mut q => q.push(.Cancel) }
+}
+
+fn close_client(mut d: DaemonState, w: WorkerQueues, id: str) {
+    if feed_index(d, id) is .Some(i) {
+        cancel_login(mut d, w, id)
+        let channels = if d.watches.get_view(id) is .Some(list) { list.to_owned() } else { Vec.new<str>() }
+        for ch in channels {
+            change_subscription(mut d, w, .Unwatch { client: id.clone(), channel: ch.clone() })
+        }
+        let _ = try d.clients.remove(i)
+    }
+}
+
+fn begin_login(mut d: DaemonState, w: WorkerQueues, i: u64, move cmd: AuthCmd) {
+    if d.auth_owner.len > 0 || d.cancelling_login {
+        d.clients[i].inbox.push(.AuthFail { message: "Another sign-in is in progress." })
+        return
+    }
+    d.auth_owner = d.clients[i].id.clone()
+    d.pending_account_save = true
+    w.auth_q.with_mutex { mut q => q.push(.LoginBoundary); q.push(move cmd) }
+}
+
+fn handle_command(mut d: DaemonState, w: WorkerQueues, id: str, move cmd: ClientCommand) {
+    if id.len == 0 { return }
+    if cmd is .Close { close_client(mut d, w, id); return }
+    if !(feed_index(d, id) is .Some(_)) { d.clients.push(ClientFeed { id: id.clone() }) }
+    let i = feed_index(d, id) ?? return
+    if cmd is .Hello { version } {
+        if version != PROTOCOL_VERSION || d.clients[i].ready {
+            d.clients[i].inbox.push(.Error { command_id: 0, message: "Invalid protocol handshake" })
+            return
+        }
+        d.clients[i].ready = true
+        d.clients[i].inbox.push(.Welcome { version: PROTOCOL_VERSION })
+        enqueue_snapshot(mut d, i, "")
+        return
+    }
+    if !d.clients[i].ready {
+        d.clients[i].inbox.push(.Error { command_id: 0, message: "Hello required" })
+        return
+    }
+    let joining = cmd is .Join { .. }
+    match move cmd {
+        .Hello { .. } | .Close | .Stop => (),
+        .Ping => d.clients[i].inbox.push(.Pong),
+        .Subscribe { channels } => {
+            for ch in channels { watch_channel(mut d, w, i, ch, true) }
+        },
+        .Watch { channel } => watch_channel(mut d, w, i, channel, false),
+        .Unwatch { channel } => change_subscription(mut d, w, .Unwatch { client: id.clone(), channel }),
+        .History { channel, before_seq, limit } => {
+            let ch = normalize_channel(channel)
+            let page: Vec<ChatMessage> = []
+            let has_older = false
+            let take = if limit == 0u64 { HISTORY_PAGE }
+                else if limit > HISTORY_MAX_PAGE { HISTORY_MAX_PAGE }
+                else { limit }
+            if ch.len > 0u64 && watches(d, id, ch.clone()) && d.channels.get_view(ch.clone()) is .Some(cs) {
+                let total = cs.messages.len()
+                let end = if before_seq == 0u64 {
+                    total
+                } else {
+                    let lo = 0u64
+                    let hi = total
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2u64
+                        if cs.messages[mid].seq < before_seq { lo = mid + 1u64 } else { hi = mid }
+                    }
+                    lo
+                }
+                let start = if end > take { end - take } else { 0u64 }
+                for k in start..end { page.push(cs.messages[k].clone()) }
+                has_older = start > 0u64
+            }
+            d.clients[i].inbox.push(.HistoryPage { channel: ch, messages: move page, has_older })
+        },
+        .Join { channel } | .Leave { channel } => {
+            let ch = normalize_channel(channel)
+            if ch.len == 0 {
+                d.clients[i].inbox.push(.Error { command_id: 0, message: "Invalid channel" })
+                return
+            }
+            let before = d.joined.len()
+            if joining { change_subscription(mut d, w, .Join { channel: ch }) }
+            else { change_subscription(mut d, w, .Leave { channel: ch }) }
+            if d.joined.len() != before {
+                d.pending_domain_save = true
+                let joined = d.joined.clone()
+                route(mut d, .ChannelsChanged { joined })
+            }
+        },
+        .Send { command_id, expected_login, channel, text } => {
+            if command_id != 0 && watches(d, id, channel) && text.len > 0 && !text.contains("\n") && !text.contains("\r") {
+                if prepare_send(d, expected_login, channel, text) is .Some(send) {
+                    w.send_q.with_mutex { mut q => q.push(move send) }
+                    d.clients[i].inbox.push(.SendQueued { command_id })
+                    return
+                }
+            }
+            d.clients[i].inbox.push(.Error { command_id, message: "Message rejected: check sender and channel" })
+        },
+        .SelectAccount { login } => {
+            if !(account_index(d, login) is .Some(_)) {
+                d.clients[i].inbox.push(.Error { command_id: 0, message: "Unknown account" })
+            } else if select_account(mut d, login) {
+                writer_auth(d, w.send_q)
+                let event = account_snapshot(d, false, false, false)
+                route(mut d, move event)
+            }
+        },
+        .SignOut { login } => {
+            if !sign_out(mut d, login) {
+                d.clients[i].inbox.push(.Error { command_id: 0, message: "Unknown account" })
+            } else {
+                let event = removed_snapshot(d, login, "")
+                dispatch(mut d, move event, w)
+            }
+        },
+        .DeviceStart { client_id } => begin_login(mut d, w, i, .DeviceStart { client_id }),
+        .AuthStart { client_id } => begin_login(mut d, w, i, .PkceStart { client_id }),
+        .SubmitToken { client_id, token } => begin_login(mut d, w, i, .Token { token, client_id, refresh: "", login: "" }),
+        .AuthCancel => {
+            if d.auth_owner == id {
+                cancel_login(mut d, w, id)
+                d.clients[i].inbox.push(.AuthFail { message: "Sign-in cancelled." })
+            }
+        },
+        .SetRules { highlights, ignores } => {
+            d.highlights = parse_list(highlights)
+            d.ignores = parse_list(ignores)
+            d.pending_domain_save = true
+            let rules = ServerEvent.Rules { highlights: d.highlights.clone(), ignores: d.ignores.clone() }
+            route(mut d, move rules)
+        },
+        .RequestImage { key } => {
+            for asset in d.assets {
+                if asset.key == key {
+                    d.clients[i].inbox.push(.Asset { key: key.clone(), serial: asset.serial, size: asset.size })
+                    return
+                }
+            }
+            let native = key.starts_with("https://static-cdn.jtvnw.net/emoticons/v2/")
+            if (!native && !d.asset_keys.contains(key)) || d.failed_images.contains(key) {
+                d.clients[i].inbox.push(.ImageFailed { key })
+                return
+            }
+            d.clients[i].images.insert(key.clone())
+            if begin_image_fetch(mut d, key) {
+                w.img_q.with_mutex { mut q => q.push(.Fetch { key: key.clone(), url: key.clone() }) }
+            }
+        },
+    }
+}

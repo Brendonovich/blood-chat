@@ -1,0 +1,46 @@
+namespace obs_dock
+
+pub const MOVE: u32 = 1u32
+pub const DOWN: u32 = 2u32
+pub const UP: u32 = 3u32
+pub const WHEEL: u32 = 4u32
+pub const KEY: u32 = 5u32
+pub const TEXT: u32 = 6u32
+pub const FOCUS: u32 = 7u32
+
+pub fn open(w: u32, h: u32, scale: u32) -> ui.Window needs { ui.WindowHost } {
+    let backing = if scale == 1u32 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
+    ui.Window.open(w.to_f32(), h.to_f32(), "OBS", .Dark, .Headless { scale: backing })
+}
+
+pub fn publish(sh: ui.Window, mut dst: [u8]) -> i32 needs { ui.WindowHost } {
+    let n = sh.pixel_size().byte_len()
+    if n == 0u64 || n != dst.len() { return -1i32 }
+    if sh.read_pixels(mut dst) == n { 1i32 } else { -2i32 }
+}
+
+pub struct Surface {
+    window: ui.Window
+    width: u32
+    height: u32
+    backing: u32
+}
+
+pub fn Surface.create(w: u32, h: u32, scale: u32) -> Surface needs { ui.WindowHost } {
+    Surface { window: open(w, h, scale), width: w, height: h, backing: scale }
+}
+
+// Returns 1 if the consumer must redraw, 0 if unchanged, negative on failure.
+pub fn Surface.resize(mut s: Surface, w: u32, h: u32, scale: u32) -> i32 needs { ui.WindowHost } {
+    if s.backing != scale {
+        s.window.close()
+        s.window = open(w, h, scale)
+        if !s.window.is_open() { return -3i32 }
+    } else if s.width != w || s.height != h {
+        s.window.set_logical_size(w, h)
+    } else { return 0i32 }
+    s.width = w
+    s.height = h
+    s.backing = scale
+    1i32
+}

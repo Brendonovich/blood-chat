@@ -2,6 +2,7 @@ namespace blood_chat
 
 test "model normalizes channel names" {
     assert normalize_channel("  #Forsen ") == "forsen"
+    assert normalize_channel("@Forsen") == "forsen"
     assert normalize_channel("xqc") == "xqc"
     assert normalize_channel("#") == ""
     assert normalize_channel("bad name") == ""
@@ -37,6 +38,40 @@ test "model reads badges and colours" {
     assert parse_hex_color("nope") == 0u32
 }
 
+test "model brightens dark username colours for chat" {
+    assert readable_name_color(0x0000ffu32) == 0xc6c6ffu32
+    assert readable_name_color(0x008000u32) == 0x00ff00u32
+    assert readable_name_color(0x6441a5u32) == 0x9d83ceu32
+    assert readable_name_color(0xff7f50u32) == 0xff7f50u32
+    assert readable_name_color(0xff0000u32) == 0xff0000u32
+}
+
+test "model parses helix badges" {
+    let b = parse_helix_badges(r#"{"data":[{"set_id":"moderator","versions":[{"id":"1","image_url_1x":"https://cdn/m1","image_url_2x":"https://cdn/m2","image_url_4x":"https://cdn/m3","title":"Moderator","description":"","click_action":null,"click_url":null}]},{"set_id":"subscriber","versions":[{"id":"12","image_url_1x":"https://cdn/s1","image_url_2x":"https://cdn/s2","image_url_4x":"https://cdn/s3","title":"Subscriber","description":"Sub","click_url":"https://twitch.tv/subscribe"}]}]}"#)
+    assert b.len() == 2u64
+    assert b[0u64].key == "moderator/1" && b[0u64].url == "https://cdn/m2" && b[0u64].title == "Moderator" && b[0u64].click_url == ""
+    assert b[1u64].key == "subscriber/12" && b[1u64].url == "https://cdn/s2" && b[1u64].click_url == "https://twitch.tv/subscribe"
+    assert parse_helix_badges(r#"{"data":[]}"#).len() == 0u64
+}
+
+test "model builds pkce challenge and parses oauth callback" {
+    assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    let url = oauth_authorize_url("cid", "st123", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    assert url.starts_with("https://id.twitch.tv/oauth2/authorize?response_type=code&client_id=cid")
+    assert url.contains("redirect_uri=https%3A%2F%2Fbloodchat.brendonovich.dev%2Fcallback")
+    assert url.contains("scope=chat%3Aread%20chat%3Aedit")
+    assert url.contains("state=st123") && url.contains("code_challenge_method=S256")
+    let req = "GET /callback?code=abc%2Fdef&state=st123&scope=chat%3Aread+chat%3Aedit HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let target = request_target(req)
+    assert target == "/callback?code=abc%2Fdef&state=st123&scope=chat%3Aread+chat%3Aedit"
+    let qm = target.find("?") ?? 0u64
+    let q = target[qm + 1u64..target.len].clone()
+    assert query_param(q, "code") == .Some("abc/def")
+    assert query_param(q, "state") == .Some("st123")
+    assert query_param(q, "scope") == .Some("chat:read chat:edit")
+    assert query_param(q, "missing") == .None
+}
+
 test "model tokenizes twitch emote ranges" {
     // "é" is one character but two UTF-8 bytes; the emote starts at character 2.
     let text = "é Kappa!"
@@ -49,6 +84,25 @@ test "model tokenizes twitch emote ranges" {
     assert tokens2.len() == 2u64 && tokens2[1u64].text == "world"
 }
 
+test "model tokenizes links inside message text" {
+    let tokens = tokenize_message("see https://example.com/a_(b), (www.twitch.tv/foo)! and https://x.test?q=1.", "")
+    assert tokens.len() == 9u64
+    assert tokens[0u64].kind == TOK_WORD && tokens[0u64].text == "see"
+    assert tokens[1u64].kind == TOK_LINK && tokens[1u64].text == "https://example.com/a_(b)" && tokens[1u64].url == "https://example.com/a_(b)"
+    assert tokens[2u64].kind == TOK_WORD && tokens[2u64].text == ","
+    assert tokens[3u64].kind == TOK_WORD && tokens[3u64].text == "("
+    assert tokens[4u64].kind == TOK_LINK && tokens[4u64].text == "www.twitch.tv/foo" && tokens[4u64].url == "https://www.twitch.tv/foo"
+    assert tokens[5u64].kind == TOK_WORD && tokens[5u64].text == ")!"
+    assert tokens[6u64].kind == TOK_WORD && tokens[6u64].text == "and"
+    assert tokens[7u64].kind == TOK_LINK && tokens[7u64].text == "https://x.test?q=1" && tokens[7u64].url == "https://x.test?q=1"
+    assert tokens[8u64].kind == TOK_WORD && tokens[8u64].text == "."
+    // A scheme glued to the middle of a word is not a link.
+    let glued = tokenize_message("nothttps://x.test", "")
+    assert glued.len() == 1u64 && glued[0u64].kind == TOK_WORD && glued[0u64].text == "nothttps://x.test"
+    let upper = tokenize_message("HTTP://Example.com/x", "")
+    assert upper.len() == 1u64 && upper[0u64].kind == TOK_LINK && upper[0u64].url == "HTTP://Example.com/x"
+}
+
 test "model roundtrips settings and layout json" {
     let s = Settings { highlights: ["forsen"], ignores: ["bot"], font_pt: 14u64 }
     let enc = std.json.encode(s)
@@ -57,6 +111,20 @@ test "model roundtrips settings and layout json" {
     let l = LayoutFile.defaults()
     let l2 = std.json.decode<LayoutFile>(std.json.encode(l))?
     assert l2.channels.len() == 2u64 && l2.tabs[0u64].panes[1u64].channel == "forsen"
+}
+
+test "model roundtrips window geometry and sanitizes bounds" {
+    let g = WindowGeometry { x: -300.5f32, y: 90.25f32, w: 640.0f32, h: 700.0f32, has_origin: true }
+    let back = std.json.decode<WindowGeometry>(std.json.encode(g))?
+    assert back == g && back.has_origin && back.x == -300.5f32
+    let fresh = WindowGeometry.defaults()
+    assert !fresh.has_origin && fresh.w == WINDOW_DEFAULT_W && fresh.h == WINDOW_DEFAULT_H
+    let clamped = WindowGeometry { x: 10.0f32, y: 20.0f32, w: 20.0f32, h: 99999.0f32, has_origin: true }.sanitized()
+    assert clamped.w == WINDOW_MIN_W && clamped.h == WINDOW_MAX_H && clamped.has_origin
+    let zero = WindowGeometry { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: -5.0f32, has_origin: true }.sanitized()
+    assert zero.w == WINDOW_DEFAULT_W && zero.h == WINDOW_DEFAULT_H
+    let bad_origin = WindowGeometry { x: std.f32.NAN, y: 20.0f32, w: 400.0f32, h: 500.0f32, has_origin: true }.sanitized()
+    assert !bad_origin.has_origin && bad_origin.x == 0.0f32 && bad_origin.y == 0.0f32
 }
 
 test "model parses bttv json" {
@@ -86,8 +154,46 @@ test "model parses 7tv json" {
     let empty = parse_stv_channel(r#"{"status":404,"error":"not found"}"#)
     assert empty.len() == 0u64
 }
+test "model parses reply tags" {
+    let line = parse_irc(r"@reply-parent-msg-id=p1;reply-parent-user-login=ada;reply-parent-display-name=Ada\sL;reply-parent-msg-body=line\sone\nline\stwo :bob!bob@bob PRIVMSG #forsen :hello")
+    let got = parse_reply(line)
+    if got is .Some(rep) {
+        assert rep.parent_id == "p1" && rep.parent_login == "ada" && rep.parent_display == "Ada L"
+        assert rep.parent_text == "line one line two"
+    } else { assert false }
+    let plain = parse_irc(":bob!bob@bob PRIVMSG #forsen :hi")
+    assert parse_reply(plain).is_none()
+    let thread = parse_irc("@reply-thread-parent-msg-id=root;reply-thread-parent-user-login=carol :bob!bob@bob PRIVMSG #forsen :hi")
+    let t = parse_reply(thread)
+    if t is .Some(tr) {
+        assert tr.parent_id == "root" && tr.parent_login == "carol" && tr.parent_display == "carol" && tr.parent_text == ""
+    } else { assert false }
+}
+
 test "model unescapes utf8 irc tag values" {
     let line = parse_irc(r"@display-name=Café\sBot;msg-id=resub :x!x@x PRIVMSG #forsen :hi")
     assert irc_tag(line, "display-name") == .Some("Café Bot")
     assert irc_tag(line, "msg-id") == .Some("resub")
+}
+
+test "model parses twitch live status json" {
+    assert parse_live_status(r#"{"data":{"user":{"stream":{"id":"12345"}}}}"#)
+    assert !parse_live_status(r#"{"data":{"user":{"stream":null}}}"#)
+    assert !parse_live_status(r#"{"data":{"user":null}}"#)
+    assert !parse_live_status(r#"{"data":{"user":{"stream":{"id":""}}}}"#)
+    assert !parse_live_status("not json")
+}
+
+test "model parses twitch display names" {
+    assert parse_display_name(r#"{"data":{"user":{"displayName":"Forsen","stream":null}}}"#) == "Forsen"
+    assert parse_display_name(r#"{"data":{"user":null}}"#) == ""
+    assert parse_display_name("not json") == ""
+}
+
+test "model parses helix twitch emotes" {
+    let emotes = parse_helix_emotes(r#"{"data":[{"id":"25","name":"Kappa","images":{"url_1x":"https://cdn/1","url_2x":"https://cdn/2","url_4x":"https://cdn/4"}},{"id":"304522131","name":"SquidPlant","images":{"url_1x":"https://cdn/1","url_2x":"https://cdn/2","url_4x":"https://cdn/4"}}]}"#)
+    assert emotes.len() == 2u64
+    assert emotes[0u64].code == "Kappa" && emotes[0u64].url.contains("emoticons/v2/25/")
+    assert emotes[1u64].code == "SquidPlant" && emotes[1u64].url.contains("emoticons/v2/304522131/")
+    assert parse_helix_emotes(r#"{"data":[]}"#).len() == 0u64
 }

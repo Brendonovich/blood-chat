@@ -1,0 +1,6 @@
+Package {
+    name: "obs_dock"
+    deps: [
+        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+}

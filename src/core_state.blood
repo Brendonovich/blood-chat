@@ -1,0 +1,416 @@
+namespace blood_chat
+
+pub const MSG_CHAT: u8 = 0u8
+pub const MSG_ACTION: u8 = 1u8
+pub const MSG_SYSTEM: u8 = 2u8
+pub const MSG_ACCENT: u8 = 3u8
+
+@derive(std.Json)
+pub struct ChatMessage {
+    seq: u64
+    id: str
+    channel: str
+    author: str
+    display: str
+    color: u32
+    badges: Vec<Badge>
+    text: str
+    emotes: str
+    time: str
+    kind: u8 = MSG_CHAT
+    highlight: bool = false
+    mention: bool = false
+    first_msg: bool = false
+    bits: u64 = 0u64
+    reply: Option<ReplyInfo> = .None
+}
+
+pub struct ChannelEmotes {
+    bttv: Map<str, EmoteDef> = Map.new()
+    ffz: Map<str, EmoteDef> = Map.new()
+    stv: Map<str, EmoteDef> = Map.new()
+    twitch: Map<str, EmoteDef> = Map.new()
+}
+
+pub struct ChannelBadges {
+    sets: Map<str, BadgeDef> = Map.new()
+}
+
+pub struct ChatMetadata {
+    // Emotes (global + per-channel maps).
+    emotes_global_bttv: Map<str, EmoteDef> = Map.new()
+    emotes_global_ffz: Map<str, EmoteDef> = Map.new()
+    emotes_global_stv: Map<str, EmoteDef> = Map.new()
+    emotes_global_twitch: Map<str, EmoteDef> = Map.new()
+    emotes_channel: Map<str, ChannelEmotes> = Map.new()
+    // Twitch badges fetched through Helix; only shown while signed in.
+    badges_global: Map<str, BadgeDef> = Map.new()
+    badges_channel: Map<str, ChannelBadges> = Map.new()
+    // Bumped on metadata mutations so the daemon can invalidate encoded snapshot frames.
+    revision: u64 = 0u64
+}
+
+pub struct CoreChannel {
+    messages: Vec<ChatMessage> = []
+    next_seq: u64 = 1u64
+    room_id: str = ""
+    live: bool = false
+    live_polled_frame: u64 = 0u64
+}
+
+pub struct DaemonState {
+    pending_domain_save: bool = false
+    downloads: Vec<Download> = []
+    assets: Vec<AssetRef> = []
+    asset_serial: u64 = 0
+    clients: Vec<ClientFeed> = []
+    auth_owner: str = ""
+    login_started: bool = false
+    asset_keys: Set<str> = Set.new()
+    cancelling_login: bool = false
+    joined: Vec<str> = []
+    watches: Map<str, Vec<str>> = Map.new()
+    // Preserve sequence continuity across leave/rejoin without keeping old messages.
+    resume_seq: Map<str, u64> = Map.new()
+    channels: Map<str, CoreChannel> = Map.new()
+    highlights: Vec<str> = []
+    ignores: Vec<str> = []
+    status_text: str = "Starting…"
+    online: bool = false
+    accounts: Vec<AccountEntry> = []
+    active_login: str = ""
+    account_token: str = ""
+    account_client_id: str = ""
+    retarget_writer: bool = false
+    pending_account_save: bool = false
+    auth_waiting: bool = false
+    frame_count: u64 = 0
+    profile_polled: Map<str, u64> = Map.new()
+    display_names: Map<str, str> = Map.new()
+    meta: ChatMetadata = ChatMetadata {}
+    badges_global_requested: bool = false
+    badges_requested: Set<str> = Set.new()
+    twitch_emotes_global_requested: bool = false
+    twitch_emotes_requested: Set<str> = Set.new()
+    requested_images: Set<str> = Set.new()
+    failed_images: Set<str> = Set.new()
+    meta_cache: Map<str, str> = Map.new()
+    meta_cache_rev: u64 = 0u64
+}
+
+// A channel is subscribed while persisted or watched by at least one client.
+// Return only actual subscription edges to the IRC adapter.
+pub enum CoreCommand {
+    Join { channel: str }
+    Leave { channel: str }
+    Watch { client: str, channel: str }
+    Unwatch { client: str, channel: str }
+}
+
+pub enum Subscription {
+    Start { channel: str }
+    Stop { channel: str }
+}
+
+fn subscription(mut s: DaemonState, move cmd: CoreCommand) -> Option<Subscription> {
+    let ch = match cmd {
+        .Join { channel } => {
+            let name = normalize_channel(channel)
+            if name.len > 0 && !joined_contains(s.joined, name) { s.joined.push(name.clone()) }
+            name
+        },
+        .Leave { channel } => {
+            let name = normalize_channel(channel)
+            joined_remove(mut s.joined, name)
+            name
+        },
+        .Watch { client, channel } => {
+            let name = normalize_channel(channel)
+            if name.len == 0 { return .None }
+            let list = s.watches.remove(client.clone()) ?? Vec.new<str>()
+            if !joined_contains(list, name) { list.push(name.clone()) }
+            s.watches.insert(client, move list)
+            name
+        },
+        .Unwatch { client, channel } => {
+            let name = normalize_channel(channel)
+            let list = s.watches.remove(client.clone()) ?? Vec.new<str>()
+            joined_remove(mut list, name)
+            if list.len() > 0 { s.watches.insert(client, move list) }
+            name
+        },
+    }
+    if ch.len == 0 { return .None }
+    let wanted = joined_contains(s.joined, ch)
+    for id in s.watches.keys_view() {
+        if s.watches.get_view(id) is .Some(list) && joined_contains(list, ch) { wanted = true; break }
+    }
+    if wanted && !s.channels.contains(ch) {
+        let next = s.resume_seq.remove(ch.clone()) ?? 1u64
+        s.channels.insert(ch.clone(), CoreChannel { next_seq: next })
+        return .Some(.Start { channel: ch })
+    }
+    if !wanted && s.channels.contains(ch) {
+        if s.channels.remove(ch.clone()) is .Some(cs) && cs.next_seq > 1 {
+            s.resume_seq.insert(ch.clone(), cs.next_seq)
+        }
+        let _ = s.badges_requested.remove(ch.clone())
+        let _ = s.twitch_emotes_requested.remove(ch.clone())
+        return .Some(.Stop { channel: ch })
+    }
+    .None
+}
+
+fn retain_message(mut messages: Vec<ChatMessage>, move msg: ChatMessage) {
+    messages.push(move msg)
+    if messages.len() > 2000u64 {
+        let _ = try messages.remove(0u64)
+    }
+}
+
+fn ingest(mut s: DaemonState, move msg: ChatMessage) -> Option<ServerEvent> {
+    let ch = msg.channel.clone()
+    if !s.channels.contains(ch) { return .None }
+    if msg.kind == MSG_CHAT || msg.kind == MSG_ACTION {
+        if is_ignored(s, msg.author) { return .None }
+        let (mention, highlight) = classify_message(s, msg.author, msg.text)
+        msg.mention = mention
+        msg.highlight = highlight
+    }
+    let cs = s.channels.remove(ch.clone()) ?? CoreChannel {}
+    msg.seq = cs.next_seq
+    cs.next_seq += 1
+    retain_message(mut cs.messages, msg.clone())
+    s.channels.insert(ch, move cs)
+    .Some(.Message { msg })
+}
+
+fn begin_image_fetch(mut s: DaemonState, url: str) -> bool {
+    if url.len == 0 || s.failed_images.contains(url) || s.requested_images.contains(url) { return false }
+    s.requested_images.insert(url.clone())
+    true
+}
+
+fn prepare_send(s: DaemonState, expected_login: str, channel: str, text: str) -> Option<SendCmd> {
+    if s.account_token.len == 0 || expected_login.len == 0 || expected_login != s.active_login { return .None }
+    .Some(.Send { login: expected_login.clone(), channel: channel.clone(), text: text.clone() })
+}
+
+fn public_accounts(s: DaemonState) -> Vec<PublicAccount> {
+    let out: Vec<PublicAccount> = []
+    for acc in s.accounts { out.push(PublicAccount { login: acc.login.clone() }) }
+    out
+}
+
+fn select_account(mut s: DaemonState, login: str) -> bool {
+    if account_index(s, login) is .Some(i) && s.active_login != s.accounts[i].login {
+        s.active_login = s.accounts[i].login.clone()
+        sync_active_account(mut s)
+        s.pending_account_save = true
+        return true
+    }
+    false
+}
+
+fn sign_out(mut s: DaemonState, login: str) -> bool {
+    let old = s.active_login.clone()
+    if !remove_account(mut s, login) { return false }
+    sync_active_account(mut s)
+    s.retarget_writer = old != s.active_login
+    s.auth_waiting = false
+    s.pending_account_save = true
+    if s.accounts.len() == 0 { reset_metadata(mut s, true) }
+    true
+}
+
+fn reset_metadata(mut s: DaemonState, emotes: bool) {
+    clear_badges(mut s.meta)
+    s.badges_global_requested = false
+    s.badges_requested = Set.new<str>()
+    if emotes {
+        clear_twitch_emotes(mut s.meta)
+        s.twitch_emotes_global_requested = false
+        s.twitch_emotes_requested = Set.new<str>()
+    }
+}
+fn joined_contains(joined: Vec<str>, channel: str) -> bool {
+    for c in joined { if c == channel { return true } }
+    false
+}
+
+fn joined_remove(mut joined: Vec<str>, channel: str) {
+    let i: u64 = 0u64
+    while i < joined.len() {
+        if joined[i] == channel {
+            let removed = try { joined.remove(i)? } catch { std.NotFound { .. } => "" }
+            let _ = removed
+            return
+        }
+        i += 1u64
+    }
+}
+
+pub fn clear_badges(mut s: ChatMetadata) {
+    s.badges_global = Map.new<str, BadgeDef>()
+    s.badges_channel = Map.new<str, ChannelBadges>()
+    s.revision += 1u64
+}
+
+pub fn clear_twitch_emotes(mut s: ChatMetadata) {
+    s.revision += 1u64
+    s.emotes_global_twitch = Map.new<str, EmoteDef>()
+    let keys = s.emotes_channel.keys_view().to_vec()
+    for ch in keys {
+        let mut_ce = s.emotes_channel.remove(ch.clone()) ?? ChannelEmotes {}
+        mut_ce.twitch = Map.new<str, EmoteDef>()
+        s.emotes_channel.insert(ch.clone(), move mut_ce)
+    }
+}
+
+fn insert_emotes(mut dest: Map<str, EmoteDef>, move items: Vec<EmoteDef>) {
+    for e in move items {
+        let code = e.code.clone()
+        dest.insert(code, move e)
+    }
+}
+
+fn insert_badges(mut dest: Map<str, BadgeDef>, move items: Vec<BadgeDef>) {
+    for b in move items {
+        let key = b.key.clone()
+        dest.insert(key, move b)
+    }
+}
+
+fn init_core(account: AccountFile) -> DaemonState {
+    let s = DaemonState {}
+    if account.accounts.len() > 0u64 {
+        for acc in account.accounts {
+            put_account(mut s, acc.clone())
+        }
+        s.active_login = account.active_login.clone()
+    } else if account.login.len > 0u64 && account.token.len > 0u64 {
+        // Migrate the old single-account account.json.
+        put_account(mut s, AccountEntry { login: account.login.clone(), token: account.token.clone(), client_id: account.client_id.clone(), refresh: account.refresh.clone() })
+        s.active_login = account.login.clone()
+    }
+    sync_active_account(mut s)
+
+    s
+}
+
+/// Index of an account with this login (case-insensitive), if present.
+pub fn account_index(s: DaemonState, login: str) -> Option<u64> {
+    if login.len == 0u64 { return .None }
+    let low = std.text.ascii_lower_str(login.clone())
+    for i in 0..s.accounts.len() {
+        let al = std.text.ascii_lower_str(s.accounts[i].login.clone())
+        if al == low { return .Some(i) }
+    }
+    .None
+}
+
+/// Recompute active account mirrors from accounts + active_login, falling back to the first account.
+pub fn sync_active_account(mut s: DaemonState) {
+    let idx = account_index(s, s.active_login.clone())
+    let mut_idx: Option<u64> = if idx is .Some(i) { .Some(i) } else if s.accounts.len() > 0u64 { .Some(0u64) } else { .None }
+    if mut_idx is .Some(i) {
+        s.active_login = s.accounts[i].login.clone()
+        s.account_token = s.accounts[i].token.clone()
+        s.account_client_id = s.accounts[i].client_id.clone()
+    } else {
+        s.active_login = ""
+        s.account_token = ""
+        s.account_client_id = ""
+    }
+}
+
+/// Insert or update an account by login without changing which account is active.
+pub fn put_account(mut s: DaemonState, move entry: AccountEntry) {
+    if entry.login.len == 0u64 || entry.token.len == 0u64 { return }
+    if account_index(s, entry.login.clone()) is .Some(i) {
+        let cid = if entry.client_id.len > 0u64 { entry.client_id.clone() } else { s.accounts[i].client_id.clone() }
+        s.accounts[i] = AccountEntry {
+            login: entry.login.clone(), token: entry.token.clone(), client_id: cid, refresh: entry.refresh.clone(),
+        }
+    } else {
+        s.accounts.push(move entry)
+    }
+}
+
+/// Remove an account by login. Returns true when an account was removed.
+pub fn remove_account(mut s: DaemonState, login: str) -> bool {
+    if account_index(s, login.clone()) is .Some(i) {
+        let _ = try { s.accounts.remove(i)? } catch { std.NotFound { .. } => AccountEntry {} }
+        return true
+    }
+    false
+}
+
+/// True when author matches any signed-in account login.
+pub fn is_own_login(s: DaemonState, author: str) -> bool {
+    let low_author = std.text.ascii_lower_str(author.clone())
+    for acc in s.accounts {
+        let al = std.text.ascii_lower_str(acc.login.clone())
+        if al.len > 0u64 && low_author == al { return true }
+    }
+    false
+}
+
+/// Case-insensitive keyword / mention classification.
+pub fn classify_message(s: DaemonState, author: str, text: str) -> (bool, bool) {
+    let low_text = std.text.ascii_lower_str(text.clone())
+    let mention = false
+    let highlight = false
+    if is_own_login(s, author.clone()) {
+        // Our own echoed message from any signed-in account is never a highlight.
+        return (false, false)
+    }
+    for acc in s.accounts {
+        let al = std.text.ascii_lower_str(acc.login.clone())
+        if al.len > 0u64 && low_text.contains(al) {
+            mention = true
+            highlight = true
+            break
+        }
+    }
+    for kw in s.highlights {
+        let k = std.text.ascii_lower_str(kw.clone())
+        if k.len > 0u64 && low_text.contains(k) {
+            highlight = true
+            break
+        }
+    }
+    (mention, highlight)
+}
+
+/// Ignore list match (case-insensitive exact login).
+pub fn is_ignored(s: DaemonState, author: str) -> bool {
+    let low_author = std.text.ascii_lower_str(author.clone())
+    for ig in s.ignores {
+        let low_ig = std.text.ascii_lower_str(ig.clone())
+        if low_ig == low_author { return true }
+    }
+    false
+}
+
+/// Last known display name for a chatter in a channel's recent messages.
+pub fn author_display_name(s: DaemonState, channel: str, login: str) -> str {
+    let low = std.text.ascii_lower_str(login.clone())
+    let from_log = if s.channels.get_view(channel) is .Some(cs) {
+        let found: str = ""
+        let i = cs.messages.len()
+        while i > 0u64 {
+            i -= 1u64
+            let m = cs.messages[i]
+            if m.display.len > 0u64 && std.text.ascii_lower_str(m.author.clone()) == low {
+                found = m.display.clone()
+                break
+            }
+        }
+        found
+    } else { "" }
+    if from_log.len > 0u64 { return from_log }
+    if s.display_names.get_view(low) is .Some(name) { return name.to_owned() }
+    login.clone()
+}
+

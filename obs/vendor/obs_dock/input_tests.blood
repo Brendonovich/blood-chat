@@ -1,0 +1,23 @@
+namespace obs_dock
+
+test "Qt pointer, modifiers and wheel convert to host fixed point" {
+    let .Some(e) = translate(DOWN, 0x202u32, -5, 10) else { assert false; return }
+    assert e.kind == ui.engine.EV_DOWN && e.mods == 0x10002u32 && e.a == -80 && e.b == 160
+    let .Some(w) = translate(WHEEL, 0u32, 120, -120) else { assert false; return }
+    assert w.a == 640 && w.b == -640 && w.kind == ui.engine.EV_SCROLL
+    let .Some(p) = translate(WHEEL, 17u32, -2, 3) else { assert false; return }
+    assert p.mods == (ui.engine.WHEEL_PRECISE | 1u32) && p.a == -32 && p.b == 48
+}
+
+test "Qt text, chords, repeat, keyup and focus" {
+    assert translate(KEY, 0u32, 65, 1) is .None
+    let .Some(t) = translate(TEXT, 0u32, 0x1f44b, 0) else { assert false; return }
+    assert t.kind == ui.engine.EV_TEXT && t.b == 0x1f44b
+    assert translate(TEXT, 1u32, 97, 0) is .None
+    let .Some(c) = translate(KEY, 1u32, 65, 2) else { assert false; return }
+    assert c.a == 97 && c.mods == 17u32 && c.kind == ui.engine.EV_KEY
+    let .Some(k) = translate(KEY, 0u32, 0x01000012, 0) else { assert false; return }
+    assert k.kind == ui.engine.EV_KEY_UP && k.a == ui.engine.HOST_KEY_LEFT
+    let .Some(f) = translate(FOCUS, 0u32, 0, 0) else { assert false; return }
+    assert f.kind == ui.engine.EV_BLUR
+}

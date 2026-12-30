@@ -1,0 +1,133 @@
+namespace blood_chat
+
+// A connection epoch owns remote rows and pending acknowledgements. Keep
+// layout, drafts, local textures and presentation preferences across epochs.
+fn reset_projection(mut s: AppState) {
+    s.outbox = []
+    s.watched = []
+    s.pending_send_id = 0
+    s.pending_send_text = ""
+    s.pending_note = false
+    s.auth_waiting = false
+    s.device_code = ""
+    s.device_uri = ""
+    s.pending_open_url = ""
+    s.pending_focus_app = false
+    s.accounts = []
+    s.active_login = ""
+    s.account_client_id = ""
+    s.online = false
+    s.status_text = "Connecting to chat daemon…"
+    s.meta = ChatMetadata {}
+    s.display_names = Map.new<str, str>()
+    s.user_colors = Map.new<str, u32>()
+    s.failed_images = Set.new<str>()
+    s.pending_images = Set.new<str>()
+    s.pending_uploads = []
+    s.resyncing = Set.new<str>()
+    s.search_results = []
+    s.user_window = UserWindow {}
+    s.user_revision += 1u64
+    s.channels = Map.new<str, ChannelState>()
+    for ch in s.joined { s.channels.insert(ch.clone(), ChannelState {}) }
+    for ti in 0..s.tabs.len() {
+        for pi in 0..s.tabs[ti].panes.len() {
+            let ch = s.tabs[ti].panes[pi].channel.clone()
+            s.tabs[ti].panes[pi] = PaneState { channel: ch }
+        }
+    }
+}
+
+// Only open panes need history and live metadata. Watching every joined channel
+// replays large channel emote/badge sets on startup even for background channels.
+fn sync_open_watches(mut s: AppState) {
+    let wanted: Vec<str> = []
+    for ti in 0..s.tabs.len() {
+        for pi in 0..s.tabs[ti].panes.len() {
+            let ch = s.tabs[ti].panes[pi].channel.clone()
+            if ch.len > 0u64 && !joined_contains(wanted, ch.clone()) { wanted.push(ch) }
+        }
+    }
+    let previous = s.watched.clone()
+    for ch in previous {
+        if !joined_contains(wanted, ch.clone()) {
+            s.outbox.push(.Unwatch { channel: ch.clone() })
+        }
+    }
+    for ch in wanted.clone() {
+        if !joined_contains(previous, ch.clone()) && joined_contains(s.joined, ch.clone()) {
+            s.outbox.push(.Watch { channel: ch.clone() })
+        }
+    }
+    s.watched = move wanted
+}
+
+fn receive_desktop(mut s: AppState, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, mut ready: bool) {
+    let (reset, events) = box.with_mutex { mut m =>
+        let reset = m.reset
+        m.reset = false
+        m.incoming_bytes = 0
+        (reset, std.mem.replace(mut m.incoming, Vec.new<ServerEvent>()))
+    }
+    if reset { reset_projection(mut s); ready = false }
+    for ev in move events {
+        let global_end = ev is .SnapshotEnd { channel: "" }
+        project_event(mut s, move ev)
+        if global_end {
+            ready = true
+            if s.tabs.len() == 0 && s.joined.len() > 0 {
+                let ch = s.joined[0].clone()
+                open_channel(mut s, ch, 0, false)
+            }
+            sync_open_watches(mut s)
+            if s.account_client_id.len > 0 { s.client_id_input.set(s.account_client_id.clone()) }
+        }
+    }
+}
+
+// Conservative charge for escaped JSON; serialization happens on the IPC task.
+fn command_cost(cmd: ClientCommand) -> u64 {
+    let size: u64 = 0
+    match cmd {
+        .Send { channel, text, expected_login, .. } => size = channel.len + text.len + expected_login.len,
+        .RequestImage { key } => size = key.len,
+        .SubmitToken { token, client_id } => size = token.len + client_id.len,
+        .AuthStart { client_id } | .DeviceStart { client_id } => size = client_id.len,
+        .SetRules { highlights, ignores } => {
+            for h in highlights { size += h.len + 1 }
+            for ig in ignores { size += ig.len + 1 }
+        },
+        .Subscribe { channels } => { for ch in channels { size += ch.len + 1 } },
+        .Watch { channel } | .Unwatch { channel } | .Join { channel } | .Leave { channel } | .History { channel, .. } => size = channel.len,
+        .SignOut { login } | .SelectAccount { login } => size = login.len,
+        _ => (),
+    }
+    256 + 6 * size
+}
+
+fn send_desktop(mut s: AppState, box: std.sync.Shared<std.sync.Mutex<Mailbox>>) {
+    if s.outbox.len() == 0 { return }
+    let cmds = std.mem.replace(mut s.outbox, Vec.new<ClientCommand>())
+    let cost: u64 = 0
+    for cmd in cmds { cost += command_cost(cmd) }
+    box.with_mutex { mut m =>
+        if m.connected && !m.reset {
+            if m.outgoing_bytes + cost > MAX_PENDING || m.outgoing.len() + cmds.len() > 4096 {
+                m.overflow = true
+            } else {
+                m.outgoing_bytes += cost
+                for cmd in move cmds { m.outgoing.push(move cmd) }
+            }
+        }
+    }
+}
+
+fn desktop_update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, box: std.sync.Shared<std.sync.Mutex<Mailbox>>, mut ready: bool) {
+    if msg is .Tick { receive_desktop(mut s, box, mut ready) }
+    if !ready && (msg is .JoinButton | .JoinInputSubmit | .LeaveChannel { .. } | .PickChannel { .. } | .ComposerSubmit { .. } | .AccountSignIn | .AccountUseToken | .AccountSelect { .. } | .AccountSignOut { .. } | .ApplyHighlights | .ApplyIgnores | .ImportSettings) {
+        toast(mut s, "Waiting for chat daemon")
+        return
+    }
+    update(mut s, move msg, mut cmds)
+    if ready { sync_open_watches(mut s); send_desktop(mut s, box) }
+}

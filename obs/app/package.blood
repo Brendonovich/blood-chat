@@ -1,0 +1,12 @@
+Package {
+    name: "blood_chat"
+    caps: [.Fs, .Env, .Clock, .Net, .Scheduler]
+    deps: [
+        Dep { name: "image", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/image" } },
+        Dep { name: "motion", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/motion" } },
+        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/ui/app" }, allow_ffi: true },
+        Dep { name: "obs_dock" },
+    ]
+    ffi: Ffi { symbols: ["dock_*", "bc_ipc_*"], macos: Link { c_sources: ["local.c"] } }
+}

@@ -1,0 +1,131 @@
+namespace blood_chat
+
+// The UI owns the join handle. Only typed data crosses the thread boundary.
+struct Preferences {
+    initial: Option<(Settings, LayoutFile)> = .None
+    save: Option<LayoutFile> = .None
+    failed: bool = false
+}
+
+linear struct Pipe {
+    box: std.sync.Shared<std.sync.Mutex<Mailbox>>
+    prefs: std.sync.Shared<std.sync.Mutex<Preferences>>
+    quit: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+fn release_pipe(move p: Pipe) {
+    let Pipe { box, prefs, quit } = move p
+    box.release_mutex()
+    prefs.release_mutex()
+    quit.release_atomic()
+}
+
+linear struct Job {
+    dir: str
+    config: str
+    pipe: Pipe
+}
+
+fn save_dock(p: Pipe, cfg: str) needs { std.sys.Fs } {
+    let save = p.prefs.with_mutex { mut prefs => std.mem.replace(mut prefs.save, .None) }
+    if move save is .Some(layout) {
+        ensure_dir(cfg)
+        if !write_text_atomic(cat2(cfg, "/dock.json"), std.json.encode(layout)) {
+            p.prefs.with_mutex { mut prefs => prefs.failed = true }
+        }
+    }
+}
+
+fn dock_session(fd: std.os.Fd, dir: str, cfg: str, p: Pipe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let io = start_wire(now_ns())
+    let ping = now_ns() + 5000000000
+    while !is_quit(p.quit) {
+        save_dock(p, cfg)
+        let now = now_ns()
+        let (overflow, cmds) = p.box.with_mutex { mut m =>
+            m.outgoing_bytes = 0
+            (m.overflow, std.mem.replace(mut m.outgoing, Vec.new<ClientCommand>()))
+        }
+        if overflow { return }
+        for cmd in move cmds {
+            if !enqueue_line(mut io, std.json.encode(cmd), now) { return }
+        }
+        if io.ready && now >= ping {
+            if !enqueue_line(mut io, std.json.encode(ClientCommand.Ping), now) { return }
+            ping = now + 5000000000
+        }
+        if !flush_wire(mut io, fd, now) || !read_wire(mut io, fd, now) { return }
+        for _i in 0..64u64 {
+            let line = next_record(mut io, now) ?? break
+            if !receive_event(mut io, line, dir, p.box) { return }
+        }
+        sleep_ms(10)
+    }
+}
+
+fn run_link(dir: str, cfg: str, p: Pipe) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Clock, LocalHost } {
+    let text = std.sys.Fs.read_text(cat2(cfg, "/settings.json")) ?? ""
+    let settings = std.json.decode<Settings>(text) ?? Settings {}
+    let saved = std.sys.Fs.read_text(cat2(cfg, "/dock.json")) ?? ""
+    let layout = std.json.decode<LayoutFile>(saved) ?? LayoutFile {}
+    p.prefs.with_mutex { mut prefs => prefs.initial = .Some((move settings, move layout)) }
+    let delay: u64 = 10
+    while !is_quit(p.quit) {
+        if LocalHost.directory(dir) == 1 {
+            let conn = connect_local(cat2(dir, "/chat"))
+            if move conn is .Some(fd) {
+                dock_session(fd, dir, cfg, p)
+                std.sys.Net.close_quiet(move fd)
+                p.box.with_mutex { mut m => m = Mailbox { reset: true } }
+                delay = 10
+            }
+        }
+        for _i in 0..delay {
+            if is_quit(p.quit) { break }
+            save_dock(p, cfg)
+            sleep_ms(10)
+        }
+        delay = std.num.min<u64>(delay * 2, 200)
+    }
+    save_dock(p, cfg)
+}
+
+fn background(move job: Job) needs { LocalHost, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let Job { dir, config, pipe } = move job
+    provide { std.sys.Unix.Live } {
+        run_link(dir, config, pipe)
+    }
+    release_pipe(move pipe)
+}
+
+linear struct Link {
+    pipe: Pipe
+    worker: std.sys.Thread<()>
+}
+
+fn stop_link(move link: Link) {
+    let Link { pipe, worker } = move link
+    pipe.quit.with { q => q.store(true, .Relaxed) }
+    worker.join()
+    release_pipe(move pipe)
+}
+
+fn start_link() -> u64 needs { std.sys.Threads, std.sys.Env, LocalHost, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let pipe = Pipe { box: std.sync.Shared.new_mutex(Mailbox {}), prefs: std.sync.Shared.new_mutex(Preferences {}), quit: std.sync.Shared.new_atomic<bool>(false) }
+    let job = Job { dir: runtime_dir(), config: config_dir(), pipe: Pipe { box: pipe.box.share(), prefs: pipe.prefs.share(), quit: pipe.quit.share() } }
+    match std.sys.Thread.spawn(move job, background) {
+        .Ok(worker) => {
+            match std.hot.try_box_new<Link>(Link { pipe, worker }) {
+                .Ok(id) => id,
+                .Err(link) => { stop_link(move link); 0u64 },
+            }
+        },
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move err
+            let Job { pipe: other, .. } = move arg
+            release_pipe(move other)
+            release_pipe(move pipe)
+            0u64
+        },
+    }
+}

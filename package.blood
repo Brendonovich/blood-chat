@@ -9,22 +9,28 @@ Package {
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
     ]
     deps: [
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
-        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
-        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
-        Dep { name: "image", source: .Blood },
+        Dep { name: "http", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/ui/app" }, allow_ffi: true },
+        Dep { name: "ui.desktop", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/ui/desktop" }, allow_ffi: true },
+        Dep { name: "image", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/image" } },
+        Dep { name: "motion", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "8575dd9acb021f1af55cb6f0637362e851ce24da", path: "pkg/motion" } },
     ]
     ffi: Ffi {
-        symbols: ["bc_tls_*"]
+        symbols: ["bc_tls_*", "bc_mac_*", "bc_ipc_*"]
         macos: Link {
-            c_sources: ["libs/irc_tls/tls_mac.c"]
+            c_sources: ["libs/ipc/local.c", "libs/irc_tls/tls_mac.c", "libs/mac_chrome/mac_chrome.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
-            frameworks: ["Security", "CoreFoundation"]
+            frameworks: ["Security", "CoreFoundation", "AppKit"]
         }
         linux: Link {
-            c_sources: ["libs/irc_tls/tls_stub.c"]
+            c_sources: ["libs/ipc/local.c", "libs/irc_tls/tls_stub.c", "libs/mac_chrome/mac_chrome_stub.c"]
             c_flags: ["-std=c11"]
+        }
+        windows: Link {
+            c_sources: ["libs/ipc/win.c", "libs/irc_tls/tls_win.c", "libs/mac_chrome/mac_chrome_stub.c"]
+            c_flags: ["-std=c11", "-DWIN32_LEAN_AND_MEAN"]
+            libs: ["ws2_32", "secur32", "crypt32", "kernel32"]
         }
     }
 }

@@ -1,0 +1,325 @@
+namespace blood_chat
+
+fn check_server_event(ev: ServerEvent) fails { std.json.Bad } {
+    let text = std.json.encode(ev)
+    assert !text.contains("\"token\"") && !text.contains("\"refresh\"")
+    assert !text.contains("access_token") && !text.contains("refresh_token")
+    assert !text.contains("secret-A") && !text.contains("secret-R")
+    let back = std.json.decode<ServerEvent>(text)?
+    assert std.json.encode(back) == text
+}
+
+test "protocol client commands round trip including explicit inbound secret" {
+    let commands: Vec<ClientCommand> = [
+        .Hello { version: PROTOCOL_VERSION }, .Subscribe { channels: ["one", "two"] },
+        .Watch { channel: "one" }, .Unwatch { channel: "one" },
+        .History { channel: "one", before_seq: 500, limit: HISTORY_PAGE },
+        .Join { channel: "one" }, .Leave { channel: "one" },
+        .Send { command_id: 42, expected_login: "ada", channel: "one", text: "hello \"chat\" 🐈" },
+        .SelectAccount { login: "ada" }, .SignOut { login: "ada" },
+        .AuthStart { client_id: "public" }, .DeviceStart { client_id: "public" }, .AuthCancel,
+        .SubmitToken { token: "secret-A", client_id: "public" },
+        .SetRules { highlights: ["hi"], ignores: ["bot"] },
+        .RequestImage { key: "https://cdn/emote" }, .Ping, .Stop, .Close,
+    ]
+    for cmd in commands {
+        let text = std.json.encode(cmd)
+        let back = std.json.decode<ClientCommand>(text)?
+        assert std.json.encode(back) == text
+    }
+}
+
+test "protocol every server event round trips without private account fields" {
+    let d = init_core(AccountFile { login: "ada", token: "secret-A", refresh: "secret-R", client_id: "public" })
+    let msg = test_msg("one", "bob", "hi\nthere")
+    msg.badges = [Badge { name: "mod", version: "1" }]
+    let events: Vec<ServerEvent> = [
+        .Pong, .Rules { highlights: ["hi"], ignores: [] }, .Asset { key: "url", serial: 1, size: 42 },
+        .Welcome { version: PROTOCOL_VERSION }, .ChannelsChanged { joined: ["one"] },
+        .SnapshotBegin { channel: "one" },
+        .ChannelState { channel: "one", room_id: "123", live: true, display: "One", history: [msg.clone()], has_older: true },
+        .HistoryPage { channel: "one", messages: [msg.clone()], has_older: false },
+        .SnapshotEnd { channel: "one" }, .SendQueued { command_id: 1 },
+        .Error { command_id: 2, message: "wrong sender" }, .Resync { channel: "one" },
+        .Message { msg }, .Status { text: "ok", online: true },
+        .EmoteSet { channel: "one", provider: PROV_STV, scope: SCOPE_CHANNEL, emotes: [EmoteDef { code: "Wave", url: "url" }] },
+        .BadgeSet { channel: "one", badges: [BadgeDef { key: "mod/1", title: "Moderator", url: "url", description: "", click_url: "" }] },
+        .Live { channel: "one", live: true, display: "One" },
+        .Image { key: "url", w: 1, h: 1, frames: [FrameData { pixels: [0, 1, 2, 255], delay_ms: 20 }] },
+        .ImageFailed { key: "url" }, account_snapshot(d, true, true, true),
+        .Removed { login: "bob", message: "expired", accounts: public_accounts(d), active: "ada", client_id: "public" },
+        .AuthBrowser { url: "https://example.com" }, .AuthFail { message: "failed" },
+        .DeviceCode { user_code: "ABC", verification_uri: "https://example.com" },
+    ]
+    for ev in events { check_server_event(ev)? }
+}
+
+fn hello(mut d: DaemonState, w: WorkerQueues, id: str) {
+    handle_command(mut d, w, id, .Hello { version: PROTOCOL_VERSION })
+    let events = drain_events(mut d, id)
+    assert events[0] is .Welcome { version: PROTOCOL_VERSION }
+    assert events[1] is .SnapshotBegin { channel: "" }
+    assert events[events.len() - 1] is .SnapshotEnd { channel: "" }
+}
+
+test "protocol replay precedes increments and does not generate unread or notifications" {
+    let d = DaemonState { highlights: ["hi"] }
+    let w = worker_queues()
+    defer release_workers(move w)
+    let _ = subscription(mut d, .Join { channel: "one" })
+    let _ = ingest(mut d, test_msg("one", "bob", "hi"))
+    let _ = reduce_worker(mut d, .EmoteSet { channel: "one", provider: PROV_STV, scope: SCOPE_CHANNEL, emotes: [EmoteDef { code: "Wave", url: "url" }] })
+    hello(mut d, w, "a")
+    handle_command(mut d, w, "a", .Subscribe { channels: ["one"] })
+    let next = ingest(mut d, test_msg("one", "bob", "hi again"))
+    dispatch(mut d, move next, w)
+    let events = drain_events(mut d, "a")
+    assert events.len() == 5 && events[0] is .SnapshotBegin { channel: "one" }
+    assert events[1] is .ChannelState { history, .. } && history.len() == 1 && history[0].seq == 1
+    assert events[2] is .EmoteSet { emotes, .. } && emotes[0].code == "Wave"
+    assert events[3] is .SnapshotEnd { channel: "one" }
+    assert events[4] is .Message { msg } && msg.seq == 2
+    let a = AppState {}
+    for ev in move events {
+        if ev is .Message { .. } {
+            assert !a.pending_note && a.channels.get_view("one") is .Some(c) && c.unread == 0
+        }
+        project_event(mut a, move ev)
+    }
+    assert a.channels.get_view("one") is .Some(c) && c.messages.len() == 2 && c.unread_hl == 1
+    let duplicate = test_msg("one", "bob", "hi again")
+    duplicate.seq = 2
+    project_event(mut a, .Message { msg: move duplicate })
+    let gap = test_msg("one", "bob", "out of order")
+    gap.seq = 4
+    project_event(mut a, .Message { msg: move gap })
+    assert a.outbox.len() == 1 && a.outbox[0] is .Subscribe { .. }
+    pump_client(mut a, mut d, w, "a")
+    assert a.channels.get_view("one") is .Some(c) && c.messages.len() == 2 && c.unread_hl == 1
+}
+
+test "protocol two clients share one subscription and keep local state through disconnect" {
+    let d = DaemonState { highlights: ["hi"] }
+    let w = worker_queues()
+    defer release_workers(move w)
+    let a = init_client(Settings {}, LayoutFile.defaults())
+    let b = init_client(Settings {}, LayoutFile.defaults())
+    for id in ["a", "b"] {
+        hello(mut d, w, id)
+        handle_command(mut d, w, id, .Watch { channel: "forsen" })
+    }
+    let joins = w.cmd_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiCmd>()) }
+    assert joins.len() == 1 && joins[0] is .Join { channel: "forsen" }
+    composer_set(mut a, "forsen", "draft A")
+    composer_set(mut b, "forsen", "draft B")
+    toggle_pause(mut b, 0, 1)
+    let one = ingest(mut d, test_msg("forsen", "bob", "hi"))
+    dispatch(mut d, move one, w)
+    pump_client(mut a, mut d, w, "a")
+    pump_client(mut b, mut d, w, "b")
+    assert a.channels.get_view("forsen") is .Some(c) && c.messages[0].seq == 1 && c.unread == 0
+    assert b.channels.get_view("forsen") is .Some(c) && c.messages[0].seq == 1 && c.unread_hl == 1
+    assert composer_text(a, "forsen") == "draft A" && composer_text(b, "forsen") == "draft B"
+    handle_command(mut d, w, "a", .Close)
+    assert !watches(d, "a", "forsen") && watches(d, "b", "forsen")
+    assert w.cmd_q.with_mutex { q => q.len() } == 0
+    let two = ingest(mut d, test_msg("forsen", "bob", "hi"))
+    dispatch(mut d, move two, w)
+    let rest = drain_events(mut d, "b")
+    assert rest.len() == 1 && rest[0] is .Message { msg } && msg.seq == 2
+    assert drain_events(mut d, "a").len() == 0
+    handle_command(mut d, w, "b", .Join { channel: "forsen" })
+    close_client(mut d, w, "b")
+    assert d.clients.len() == 0 && d.watches.len() == 0 && d.channels.contains("forsen")
+    assert w.cmd_q.with_mutex { q => q.len() } == 0
+}
+test "protocol version and stale identity errors keep drafts out of the writer" {
+    let w = worker_queues()
+    defer release_workers(move w)
+    let d = DaemonState {}
+    handle_command(mut d, w, "other", .Hello { version: 999 })
+    handle_command(mut d, w, "other", .Join { channel: "one" })
+    let rejected = drain_events(mut d, "other")
+    assert rejected.len() == 2 && rejected[0] is .Error { .. } && rejected[1] is .Error { .. }
+    assert d.joined.len() == 0 && w.cmd_q.with_mutex { q => q.len() } == 0
+    let (core, s) = desktop_session(Settings {}, LayoutFile.defaults(), AccountFile { accounts: [
+        AccountEntry { login: "ada", token: "secret-A" }, AccountEntry { login: "bob", token: "secret-B" },
+    ] }, w)
+    composer_set(mut s, "forsen", "unsent")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .ComposerSubmit { channel: "forsen" }, mut cmds)
+    assert s.outbox.len() == 1 && s.outbox[0] is .Send { command_id: 1, expected_login: "ada", .. }
+    assert select_account(mut core, "bob")
+    pump_client(mut s, mut core, w, "desktop")
+    assert s.pending_send_id == 0 && composer_text(s, "forsen") == "unsent" && s.toast.contains("rejected")
+    assert w.send_q.with_mutex { q => q.len() } == 0
+}
+
+test "protocol prompts are private and cancelled results cannot create accounts" {
+    let d = DaemonState {}
+    let w = worker_queues()
+    defer release_workers(move w)
+    hello(mut d, w, "a")
+    hello(mut d, w, "b")
+    handle_command(mut d, w, "a", .AuthStart { client_id: "public" })
+    w.evt_q.with_mutex { mut q =>
+        q.push(.LoginStarted)
+        q.push(.AuthBrowser { url: "https://example.org" })
+        q.push(.DeviceCode { user_code: "123", verification_uri: "https://example.org" })
+    }
+    tick_core(mut d, w)
+    let prompts = drain_events(mut d, "a")
+    assert prompts.len() == 2 && prompts[0] is .AuthBrowser { .. } && prompts[1] is .DeviceCode { .. }
+    assert drain_events(mut d, "b").len() == 0
+    handle_command(mut d, w, "b", .AuthCancel)
+    assert d.auth_owner == "a"
+    handle_command(mut d, w, "a", .AuthCancel)
+    w.evt_q.with_mutex { mut q =>
+        q.push(.AuthOk { login: "ada", token: "secret-A", refresh: "secret-R", client_id: "public" })
+        q.push(.AuthCancelled)
+    }
+    tick_core(mut d, w)
+    assert !d.cancelling_login && d.accounts.len() == 0 && drain_events(mut d, "b").len() == 0
+    handle_command(mut d, w, "b", .SubmitToken { client_id: "public", token: "secret-A" })
+    let auth = w.auth_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<AuthCmd>()) }
+    assert auth[auth.len() - 1] is .Token { token: "secret-A", .. }
+    w.evt_q.with_mutex { mut q =>
+        q.push(.LoginStarted)
+        q.push(.AuthOk { login: "ada", token: "secret-A", refresh: "secret-R", client_id: "public" })
+    }
+    tick_core(mut d, w)
+    let events = drain_events(mut d, "b")
+    assert events.len() == 1 && events[0] is .AccountsChanged { active: "ada", .. }
+    check_server_event(events[0])?
+    for ev in drain_events(mut d, "a") { check_server_event(ev)? }
+}
+
+test "protocol routes only watched channels and requested image results" {
+    let d = DaemonState {}
+    let w = worker_queues()
+    defer release_workers(move w)
+    for id in ["a", "b", "c"] { hello(mut d, w, id) }
+    handle_command(mut d, w, "a", .Watch { channel: "one" })
+    let _ = drain_events(mut d, "a")
+    let msg = ingest(mut d, test_msg("one", "bob", "hi"))
+    dispatch(mut d, move msg, w)
+    assert drain_events(mut d, "a").len() == 1 && drain_events(mut d, "b").len() == 0
+    let key = twitch_emote_url("25")
+    for id in ["a", "b"] { handle_command(mut d, w, id, .RequestImage { key: key.clone() }) }
+    assert w.img_q.with_mutex { q => q.len() } == 1
+    w.evt_q.with_mutex { mut q =>
+        q.push(.Image { key: key.clone(), w: 1, h: 1, frames: [FrameData { pixels: [1,2,3,255], delay_ms: 0 }] })
+    }
+    tick_core(mut d, w)
+    for id in ["a", "b"] {
+        let events = drain_events(mut d, id)
+        assert events.len() == 1 && events[0] is .Image { frames, .. } && frames[0].pixels[3] == 255
+    }
+    assert drain_events(mut d, "c").len() == 0
+    handle_command(mut d, w, "a", .Unwatch { channel: "one" })
+    let edges = w.cmd_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiCmd>()) }
+    assert edges.len() == 2 && edges[1] is .Leave { channel: "one" }
+}
+
+test "protocol desktop follows persistent joins while a second client only watches" {
+    let w = worker_queues()
+    defer release_workers(move w)
+    let (d, s) = desktop_session(Settings {}, LayoutFile.defaults(), AccountFile {}, w)
+    hello(mut d, w, "b")
+    handle_command(mut d, w, "b", .Join { channel: "newroom" })
+    pump_client(mut s, mut d, w, "desktop")
+    // Membership follows joins, but a channel is only watched once a pane opens it.
+    assert s.channels.contains("newroom") && s.joined.contains("newroom")
+    assert !watches(d, "desktop", "newroom")
+    assert !watches(d, "b", "newroom")
+    handle_command(mut d, w, "b", .Watch { channel: "newroom" })
+    open_channel(mut s, "newroom", 0u64, false)
+    sync_open_watches(mut s)
+    pump_client(mut s, mut d, w, "desktop")
+    assert watches(d, "desktop", "newroom")
+    leave_channel(mut s, "newroom")
+    pump_client(mut s, mut d, w, "desktop")
+    assert !watches(d, "desktop", "newroom") && !s.channels.contains("newroom")
+    assert !joined_contains(d.joined, "newroom") && d.channels.contains("newroom")
+    close_client(mut d, w, "b")
+    assert !d.channels.contains("newroom")
+    let edges = w.cmd_q.with_mutex { mut q => std.mem.replace(mut q, Vec.new<UiCmd>()) }
+    assert edges.len() == 2 && edges[0] is .Join { .. } && edges[1] is .Leave { .. }
+}
+
+test "protocol channel snapshots and history requests page backwards" {
+    let d = DaemonState {}
+    let w = worker_queues()
+    defer release_workers(move w)
+    let _ = subscription(mut d, .Join { channel: "one" })
+    for i in 0..450u64 {
+        let _ = ingest(mut d, test_msg("one", "bob", "line"))
+    }
+    hello(mut d, w, "a")
+    handle_command(mut d, w, "a", .Watch { channel: "one" })
+    let snapshot = drain_events(mut d, "a")
+    let snapshot_len: u64 = 0u64
+    let snapshot_first: u64 = 0u64
+    let snapshot_older = false
+    for ev in snapshot {
+        if ev is .ChannelState { history, has_older, .. } {
+            snapshot_len = history.len()
+            snapshot_first = history[0u64].seq
+            snapshot_older = has_older
+        }
+    }
+    assert snapshot_len == HISTORY_PAGE && snapshot_first == 251u64 && snapshot_older
+    handle_command(mut d, w, "a", .History { channel: "one", before_seq: 251u64, limit: HISTORY_PAGE })
+    let older = drain_events(mut d, "a")
+    let older_len: u64 = 0u64
+    let older_first: u64 = 0u64
+    let older_last: u64 = 0u64
+    let older_more = false
+    for ev in older {
+        if ev is .HistoryPage { messages, has_older, .. } {
+            older_len = messages.len()
+            older_first = messages[0u64].seq
+            older_last = messages[199u64].seq
+            older_more = has_older
+        }
+    }
+    assert older_len == HISTORY_PAGE && older_first == 51u64 && older_last == 250u64 && older_more
+    handle_command(mut d, w, "a", .History { channel: "one", before_seq: 51u64, limit: 100u64 })
+    let tail = drain_events(mut d, "a")
+    let tail_len: u64 = 0u64
+    let tail_first: u64 = 0u64
+    let tail_last: u64 = 0u64
+    let tail_more = true
+    for ev in tail {
+        if ev is .HistoryPage { messages, has_older, .. } {
+            tail_len = messages.len()
+            tail_first = messages[0u64].seq
+            tail_last = messages[messages.len() - 1u64].seq
+            tail_more = has_older
+        }
+    }
+    assert tail_len == 50u64 && tail_first == 1u64 && tail_last == 50u64 && !tail_more
+    handle_command(mut d, w, "a", .History { channel: "other", before_seq: 1u64, limit: 10u64 })
+    let unknown = drain_events(mut d, "a")
+    assert unknown.len() == 1 && unknown[0] is .HistoryPage { channel: "other", messages, has_older: false, .. } && messages.len() == 0
+}
+
+test "protocol history page prepends older rows and keeps the loaded window" {
+    let s = AppState {}
+    let ch = add_channel(mut s, "one")
+    let m1 = test_msg(ch.clone(), "bob", "one")
+    let m2 = test_msg(ch.clone(), "bob", "two")
+    let m3 = test_msg(ch.clone(), "bob", "three")
+    let m4 = test_msg(ch.clone(), "bob", "four")
+    m1.seq = 1u64
+    m2.seq = 2u64
+    m3.seq = 3u64
+    m4.seq = 4u64
+    project_event(mut s, .ChannelState {
+        channel: ch.clone(), room_id: "", live: false, display: "", history: [move m3, move m4], has_older: true,
+    })
+    assert s.channels.get_view(ch.clone()) is .Some(cs) && cs.has_older && cs.messages.len() == 2
+    project_event(mut s, .HistoryPage { channel: ch.clone(), messages: [move m1, move m2], has_older: false })
+    assert s.channels.get_view(ch.clone()) is .Some(cs) && !cs.has_older && !cs.loading_older
+    assert s.channels.get_view(ch.clone()) is .Some(cs) && cs.messages.len() == 4 && cs.messages[0u64].seq == 1u64 && cs.messages[3u64].seq == 4u64
+}

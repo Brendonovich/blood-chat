@@ -1,0 +1,92 @@
+namespace obs_dock
+
+// Qt::Key values. Return zero for keys with no Blood equivalent.
+fn key_code(k: i32) -> i32 {
+    if k >= 65 && k <= 90 { return k + 32 }
+    if k >= 32 && k < 0xf700 { return k }
+    if k >= 0x01000030 && k <= 0x0100003b { return ui.engine.HOST_KEY_F1 + (k - 0x01000030) }
+    match k {
+        0x01000000 => ui.engine.HOST_KEY_ESCAPE
+        0x01000001 => ui.engine.HOST_KEY_TAB
+        0x01000002 => ui.engine.HOST_KEY_TAB
+        0x01000003 => ui.engine.HOST_KEY_BACKSPACE
+        0x01000004 => ui.engine.HOST_KEY_ENTER
+        0x01000005 => ui.engine.HOST_KEY_ENTER
+        0x01000006 => ui.engine.HOST_KEY_INSERT
+        0x01000007 => ui.engine.HOST_KEY_DELETE
+        0x01000010 => ui.engine.HOST_KEY_HOME
+        0x01000011 => ui.engine.HOST_KEY_END
+        0x01000012 => ui.engine.HOST_KEY_LEFT
+        0x01000013 => ui.engine.HOST_KEY_UP
+        0x01000014 => ui.engine.HOST_KEY_RIGHT
+        0x01000015 => ui.engine.HOST_KEY_DOWN
+        0x01000016 => ui.engine.HOST_KEY_PAGE_UP
+        0x01000017 => ui.engine.HOST_KEY_PAGE_DOWN
+        _ => 0
+    }
+}
+
+fn event(kind: u32, mods: u32, a: i32, b: i32) -> Option<ui.engine.HostEvent> {
+    .Some(ui.engine.HostEvent { kind, mods, a, b, t_ns: 0u64 })
+}
+
+// Keep fixed-point arithmetic in range even for extreme off-widget drag positions.
+fn units(delta: i32, precise: bool) -> i32 {
+    let d = if delta > 100000000 { 100000000 } else if delta < -100000000 { -100000000 } else { delta }
+    // 40 logical points per 120 Qt angle units, or 1 point per pixel delta.
+    if precise { d * 16 } else { d * 16 / 3 }
+}
+
+pub fn translate(kind: u32, mods: u32, a: i32, b: i32) -> Option<ui.engine.HostEvent> {
+    let m = mods & 15u32
+    if kind == MOVE || kind == DOWN || kind == UP {
+        let button = mods >> 8u32
+        if kind != MOVE {
+            if button == 2u32 { m = m | 0x10000u32 }
+            else if button == 4u32 { m = m | 0x20000u32 }
+            else if button > 1u32 { return .None }
+        }
+        let k = if kind == MOVE { ui.engine.EV_MOVE } else if kind == DOWN { ui.engine.EV_DOWN } else { ui.engine.EV_UP }
+        return event(k, m, units(a, true), units(b, true))
+    }
+    if kind == WHEEL {
+        let precise = (mods & 16u32) != 0u32
+        if precise { m = m | ui.engine.WHEEL_PRECISE }
+        return event(ui.engine.EV_SCROLL, m, units(a, precise), units(b, precise))
+    }
+    if kind == FOCUS {
+        return event(if a == 0 { ui.engine.EV_BLUR } else { ui.engine.EV_FOCUS }, m, 0, 0)
+    }
+    // Qt sends both key and text. Emit only one insertable input per character.
+    let chord = (m & 13u32) != 0u32
+    if kind == KEY {
+        let code = key_code(a)
+        if a >= 0x01000020 && a <= 0x01000023 { return event(ui.engine.EV_MODS, m, 0, 0) }
+        if code == 0 { return .None }
+        if b == 0 { return event(ui.engine.EV_KEY_UP, m, code, 0) }
+        if !chord && a < 0x01000000 { return .None }
+        if b == 2 { m = m | ui.engine.MOD_REPEAT }
+        return event(ui.engine.EV_KEY, m, code, 0)
+    }
+    if kind == TEXT && !chord && a >= 32 && a != 127 && a <= 0x10ffff &&
+        !(a >= 0xd800 && a <= 0xdfff) && !(a >= 0xf700 && a <= 0xf8ff) {
+        return event(ui.engine.EV_TEXT, m | (mods & 16u32), 0, a)
+    }
+    .None
+}
+
+// Runner.window_handle(id) or Window.host_handle(). The host timestamps at enqueue.
+pub fn post(host: u64, kind: u32, mods: u32, a: i32, b: i32) -> bool needs { ui.WindowHost } {
+    let .Some(ev) = translate(kind, mods, a, b) else { return true }
+    enqueue(host, ev)
+}
+
+pub fn enqueue(host: u64, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost } {
+    host != 0u64 && ui.WindowHost.post_event(host, ev.kind.to_u64(), ev.mods.to_u64(), ev.a.to_i64(), ev.b.to_i64()) == 1u64
+}
+
+pub fn resize_host(host: u64, w: u32, h: u32) -> bool needs { ui.WindowHost } {
+    if host == 0u64 || w < 10u32 || h < 10u32 || w > 8192u32 || h > 8192u32 { return false }
+    ui.WindowHost.set_logical_size(host, w, h)
+    ui.WindowHost.post_event(host, ui.engine.EV_RESIZE.to_u64(), 0u64, w.to_i64() * 16i64, h.to_i64() * 16i64) == 1u64
+}

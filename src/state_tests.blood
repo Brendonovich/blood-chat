@@ -1,5 +1,24 @@
 namespace blood_chat
 
+// UI fixtures supply already-classified messages in delivery order.
+fn fixture_message(mut s: AppState, channel: str, move msg: ChatMessage) {
+    if s.channels.get_view(channel) is .Some(cs) {
+        msg.seq = cs.messages.len() + 1
+    }
+    project_message(mut s, move msg)
+}
+
+fn init_session(settings: Settings, layout: LayoutFile, account: AccountFile) -> (DaemonState, AppState) {
+    let w = worker_queues()
+    defer release_workers(move w)
+    desktop_session(settings, layout, account, w)
+}
+
+fn init_state(settings: Settings, layout: LayoutFile, account: AccountFile) -> AppState {
+    let (_, s) = init_session(settings, layout, account)
+    s
+}
+
 fn test_state() -> AppState {
     let layout = LayoutFile.defaults()
     let acc = AccountFile { login: "ada", token: "t", client_id: "c", refresh: "" }
@@ -38,10 +57,10 @@ test "state add and remove channels" {
 test "state stores messages, sequence numbers and unread counters" {
     let s = test_state()
     let m1 = test_msg("forsen", "bob", "hello")
-    store_message(mut s, "forsen", move m1)
+    fixture_message(mut s, "forsen", move m1)
     let m2 = test_msg("forsen", "carol", "second")
     m2.highlight = true
-    store_message(mut s, "forsen", move m2)
+    fixture_message(mut s, "forsen", move m2)
     // forsen is on screen in the active tab, so no unread.
     let cs1 = s.channels.remove("forsen".clone()) ?? ChannelState {}
     assert cs1.messages.len() == 2u64 && cs1.unread == 0u64
@@ -51,13 +70,13 @@ test "state stores messages, sequence numbers and unread counters" {
     toggle_pause(mut s, 0u64, 1u64)
     let m3 = test_msg("forsen", "dave", "while paused")
     m3.highlight = true
-    store_message(mut s, "forsen", move m3)
+    fixture_message(mut s, "forsen", move m3)
     let cs2 = s.channels.remove("forsen".clone()) ?? ChannelState {}
     assert cs2.unread == 1u64 && cs2.unread_hl == 1u64
     s.channels.insert("forsen".clone(), move cs2)
     let _ = add_channel(mut s, "twitch")
     let m4 = test_msg("twitch", "eve", "offscreen")
-    store_message(mut s, "twitch", move m4)
+    fixture_message(mut s, "twitch", move m4)
     let cs3 = s.channels.remove("twitch".clone()) ?? ChannelState {}
     assert cs3.unread == 1u64
     s.channels.insert("twitch".clone(), move cs3)
@@ -70,22 +89,22 @@ test "state stores messages, sequence numbers and unread counters" {
 test "state pause snapshot and search jump" {
     let s = test_state()
     let a = test_msg("forsen", "bob", "alpha")
-    store_message(mut s, "forsen", move a)
+    fixture_message(mut s, "forsen", move a)
     let b = test_msg("forsen", "bob", "beta")
-    store_message(mut s, "forsen", move b)
+    fixture_message(mut s, "forsen", move b)
     toggle_pause(mut s, 0u64, 1u64)
     assert s.tabs[0u64].panes[1u64].paused && s.tabs[0u64].panes[1u64].paused_seq == 2u64
     let c = test_msg("forsen", "bob", "gamma")
-    store_message(mut s, "forsen", move c)
+    fixture_message(mut s, "forsen", move c)
     assert s.tabs[0u64].panes[1u64].paused_seq == 2u64
     toggle_pause(mut s, 0u64, 1u64)
     assert !s.tabs[0u64].panes[1u64].paused
 }
 
 test "state highlight and ignore classification" {
-    let s = test_state()
-    s.settings.highlights = ["forsen", "mods"]
-    s.settings.ignores = ["Nightbot"]
+    let s = init_core(AccountFile { login: "ada", token: "t" })
+    s.highlights = ["forsen", "mods"]
+    s.ignores = ["Nightbot"]
     let (m1, h1) = classify_message(s, "bob", "hello forsen")
     assert h1 && !m1
     let (m2, h2) = classify_message(s, "ada", "ada is here")
@@ -97,14 +116,55 @@ test "state highlight and ignore classification" {
     assert is_ignored(s, "nightbot") && !is_ignored(s, "bob")
 }
 
+
+test "state user window aggregates session activity and tracks live messages" {
+    let s = test_state()
+    let a = test_msg("forsen", "bob", "first words")
+    a.display = "Bob".clone()
+    a.time = "12:01".clone()
+    a.bits = 100u64
+    a.highlight = true
+    a.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
+    fixture_message(mut s, "forsen", move a)
+    let b = test_msg("xqc", "Bob", "second words")
+    b.display = "Bob".clone()
+    b.time = "12:02".clone()
+    b.bits = 50u64
+    b.mention = true
+    b.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
+    fixture_message(mut s, "xqc", move b)
+    let c = test_msg("forsen", "alice", "other chatter")
+    fixture_message(mut s, "forsen", move c)
+    open_user_window(mut s, "@BOB", "forsen")
+    assert s.user_window.open && s.user_window.login == "bob" && s.user_window.display == "Bob"
+    assert s.user_window.message_count == 2u64 && s.user_window.channel_count == 2u64
+    assert s.user_window.bits == 150u64 && s.user_window.highlights == 2u64
+    assert s.user_window.first_time == "12:01" && s.user_window.first_channel == "forsen"
+    assert s.user_window.last_time == "12:02" && s.user_window.last_channel == "xqc"
+    assert s.user_window.messages.len() == 2u64
+    assert s.user_window.messages[0u64].text == "first words"
+    assert s.user_window.messages[1u64].text == "second words"
+    assert s.user_window.badges.len() == 1u64
+    // Live messages arrive in the open window without reopening it.
+    let d = test_msg("forsen", "bob", "third words")
+    d.display = "Bob".clone()
+    d.time = "12:03".clone()
+    fixture_message(mut s, "forsen", move d)
+    assert s.user_window.message_count == 3u64 && s.user_window.messages.len() == 3u64
+    assert s.user_window.last_time == "12:03" && s.user_window.last_channel == "forsen"
+    close_user_window(mut s)
+    assert !s.user_window.open && s.user_window.messages.len() == 0u64
+}
+
 test "state opens channels in tabs and keeps drafts" {
     let s = test_state()
-    s.composer.set("hello xqc draft")
+    composer_set(mut s, "xqc", "hello xqc draft")
+    composer_set(mut s, "forsen", "forsen draft")
     open_channel(mut s, "twitch", 0u64, false)
     assert s.tabs.len() == 2u64 && s.active_tab == 1u64 && active_channel(s) == "twitch"
-    assert s.composer.value.len() == 0u64
+    assert composer_text(s, "twitch").len() == 0u64 && composer_text(s, "xqc") == "hello xqc draft"
     switch_tab(mut s, 0u64)
-    assert s.composer.value == "hello xqc draft"
+    assert composer_text(s, "xqc") == "hello xqc draft" && composer_text(s, "forsen") == "forsen draft"
     // Opening an already-open channel selects its tab instead of adding one.
     open_channel(mut s, "forsen", 0u64, false)
     assert s.tabs.len() == 2u64 && s.active_tab == 0u64 && active_pane_index(s) == 1u64
@@ -117,11 +177,11 @@ test "state opens channels in tabs and keeps drafts" {
 test "state search finds messages newest first across channels" {
     let s = test_state()
     let m1 = test_msg("forsen", "bob", "alpha beta")
-    store_message(mut s, "forsen", move m1)
+    fixture_message(mut s, "forsen", move m1)
     let m2 = test_msg("xqc", "carol", "Beta tester")
-    store_message(mut s, "xqc", move m2)
+    fixture_message(mut s, "xqc", move m2)
     let m3 = test_msg("forsen", "dave", "nothing")
-    store_message(mut s, "forsen", move m3)
+    fixture_message(mut s, "forsen", move m3)
     s.search_input.set("BETA")
     run_search(mut s)
     assert s.search_query == "beta" && s.search_results.len() == 2u64
@@ -136,8 +196,8 @@ test "state emote lookup respects provider priority and toggles" {
     let ce = ChannelEmotes {}
     ce.bttv.insert("Wave".clone(), EmoteDef { code: "Wave".clone(), url: "bttv".clone() })
     ce.stv.insert("Wave".clone(), EmoteDef { code: "Wave".clone(), url: "stv".clone() })
-    s.emotes_channel.insert("forsen".clone(), move ce)
-    s.emotes_global_bttv.insert("Global".clone(), EmoteDef { code: "Global".clone(), url: "gbttv".clone() })
+    s.meta.emotes_channel.insert("forsen".clone(), move ce)
+    s.meta.emotes_global_bttv.insert("Global".clone(), EmoteDef { code: "Global".clone(), url: "gbttv".clone() })
     assert resolve_emote_url(s, "forsen", "Wave") == "stv"
     s.settings.provider_stv = false
     assert resolve_emote_url(s, "forsen", "Wave") == "bttv"
@@ -154,11 +214,500 @@ test "state text lists, emoji and layout encoding" {
     assert emoji_for_code(":fire") == "🔥"
     assert emoji_for_code(":nope") == ""
     let s = test_state()
-    let layout = sync_layout(s)
+    let layout = sync_layout(s, s.joined)
     let enc = std.json.encode(layout)
     let back = std.json.decode<LayoutFile>(enc)?
     assert back.channels.len() == 2u64 && back.tabs[0u64].panes.len() == 2u64
     let st = Settings { highlights: ["a"], ignores: ["b"], font_pt: 14u64, notifications: false }
     let st2 = std.json.decode<Settings>(std.json.encode(st))?
     assert st2.highlights[0u64] == "a" && st2.font_pt == 14u64 && !st2.notifications
+}
+test "state remembers user chat colors for mentions and replies" {
+    let s = test_state()
+    let m1 = test_msg("forsen", "ada", "hello")
+    m1.color = 0xff7f50u32
+    fixture_message(mut s, "forsen", move m1)
+    let got = user_chat_color(s, "ADA")
+    if got is .Some(c) { assert c == readable_name_color(0xff7f50u32) } else { assert false }
+    let m2 = test_msg("forsen", "bob", "no colour tag")
+    fixture_message(mut s, "forsen", move m2)
+    let fb = user_chat_color(s, "bob")
+    if fb is .Some(c2) { assert c2 == readable_name_color(fallback_color("bob".clone())) } else { assert false }
+    assert user_chat_color(s, "nobody").is_none()
+}
+
+test "state reveal message anchors and flashes the target" {
+    let s = test_state()
+    for i in 0..20u64 {
+        let text: str = "row "
+        text.push(std.text.show(i))
+        fixture_message(mut s, "forsen", move test_msg("forsen", "bob", text))
+    }
+    s.tabs[0u64].panes[1u64].chat_heights = []
+    for _ in 0..20u64 { s.tabs[0u64].panes[1u64].chat_heights.push(30.0f32) }
+    s.tabs[0u64].panes[1u64].chat_total_h = 600.0f32
+    s.tabs[0u64].panes[1u64].chat_view_h = 200.0f32
+    s.tabs[0u64].panes[1u64].chat_anchor = ChatAnchor.Bottom
+    // A hidden row scrolls aggressively into a clear spot below the top fade.
+    reveal_message(mut s, 0u64, 1u64, 1u64)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .Some(_)
+    assert anchor_is_bottom(s.tabs[0u64].panes[1u64].chat_anchor)
+    // The scroll is animated: it moves gradually and settles on the target anchor.
+    let _ = tick_chat_scroll(mut s, 0.016f32)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .Some(_)
+    let mid = chat_anchor_scroll_pane(s, 0u64, 1u64)
+    assert mid > 0.0f32 && mid < chat_max_scroll_pane(s, 0u64, 1u64)
+    let frames = 0u64
+    while s.tabs[0u64].panes[1u64].chat_scroll_anim is .Some(_) && frames < 100u64 {
+        let _ = tick_chat_scroll(mut s, 0.016f32)
+        frames += 1u64
+    }
+    assert frames < 100u64
+    assert anchor_is_message(s.tabs[0u64].panes[1u64].chat_anchor, 1u64, 0.0f32 - 60.0f32)
+    assert s.flash_channel == "forsen" && s.flash_seq == 1u64 && s.flash_ticks == REVEAL_FLASH_TICKS
+    // Already comfortable rows leave the viewport untouched.
+    s.tabs[0u64].panes[1u64].chat_scroll_anim = .None
+    s.tabs[0u64].panes[1u64].chat_anchor = ChatAnchor.Message { seq: 8u64, offset: 0.0f32 - 80.0f32 }
+    reveal_message(mut s, 0u64, 1u64, 8u64)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .None
+    assert anchor_is_message(s.tabs[0u64].panes[1u64].chat_anchor, 8u64, 0.0f32 - 80.0f32)
+    // A row parked under the top fade is repositioned out from under it.
+    s.tabs[0u64].panes[1u64].chat_anchor = ChatAnchor.Message { seq: 8u64, offset: 0.0f32 }
+    reveal_message(mut s, 0u64, 1u64, 8u64)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .Some(_)
+    let frames2 = 0u64
+    while s.tabs[0u64].panes[1u64].chat_scroll_anim is .Some(_) && frames2 < 100u64 {
+        let _ = tick_chat_scroll(mut s, 0.016f32)
+        frames2 += 1u64
+    }
+    assert anchor_is_message(s.tabs[0u64].panes[1u64].chat_anchor, 8u64, 0.0f32 - 60.0f32)
+}
+
+fn chat_anchor_scroll_pane(s: AppState, tab: u64, pane: u64) -> f32 {
+    let p = s.tabs[tab].panes[pane]
+    if s.channels.get_view(p.channel) is .Some(cs) { chat_anchor_scroll(p, cs) } else { 0.0f32 }
+}
+
+fn chat_max_scroll_pane(s: AppState, tab: u64, pane: u64) -> f32 {
+    chat_max_scroll(s.tabs[tab].panes[pane])
+}
+
+test "state smooth scroll is interrupted by user scrolling" {
+    let s = test_state()
+    for i in 0..20u64 {
+        let text: str = "row "
+        text.push(std.text.show(i))
+        fixture_message(mut s, "forsen", move test_msg("forsen", "bob", text))
+    }
+    s.tabs[0u64].panes[1u64].chat_heights = []
+    for _ in 0..20u64 { s.tabs[0u64].panes[1u64].chat_heights.push(30.0f32) }
+    s.tabs[0u64].panes[1u64].chat_total_h = 600.0f32
+    s.tabs[0u64].panes[1u64].chat_view_h = 200.0f32
+    s.tabs[0u64].panes[1u64].chat_anchor = ChatAnchor.Bottom
+    reveal_message(mut s, 0u64, 1u64, 1u64)
+    let _ = tick_chat_scroll(mut s, 0.016f32)
+    let before = chat_anchor_scroll_pane(s, 0u64, 1u64)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .Some(_)
+    // A wheel scroll cancels the animation at the current position.
+    let ch = s.tabs[0u64].panes[1u64].channel.clone()
+    let cs = s.channels.remove(ch.clone()) ?? ChannelState {}
+    scroll_pane(mut s.tabs[0u64].panes[1u64], cs, 0.0f32 - 25.0f32)
+    s.channels.insert(ch.clone(), move cs)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .None
+    let after_wheel = chat_anchor_scroll_pane(s, 0u64, 1u64)
+    assert std.f32.abs(after_wheel - (before - 25.0f32)) < 0.05f32
+    // A second reveal retargets smoothly from wherever the viewport was left.
+    reveal_message(mut s, 0u64, 1u64, 1u64)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .Some(_)
+    // Dragging the scrollbar interrupts too.
+    let cs2 = s.channels.remove(ch.clone()) ?? ChannelState {}
+    let _ = drag_chat_scroll(mut s.tabs[0u64].panes[1u64], cs2, CHAT_SCROLL_DRAG_START, 10.0f32)
+    s.channels.insert(ch.clone(), move cs2)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .None
+    // A raw scene scroll (trackpad pan) observed from the UI also cancels the animation.
+    s.tabs[0u64].panes[1u64].chat_anchor = ChatAnchor.Bottom
+    reveal_message(mut s, 0u64, 1u64, 1u64)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .Some(_)
+    let cs3 = s.channels.remove(ch.clone()) ?? ChannelState {}
+    let most = chat_max_scroll(s.tabs[0u64].panes[1u64])
+    assert observe_chat_scroll(mut s.tabs[0u64].panes[1u64], cs3, 40.0f32, most)
+    s.channels.insert(ch, move cs3)
+    assert s.tabs[0u64].panes[1u64].chat_scroll_anim is .None
+    assert std.f32.abs(chat_anchor_scroll_pane(s, 0u64, 1u64) - 40.0f32) < 0.05f32
+}
+
+fn anchor_is_message(a: ChatAnchor, seq: u64, offset: f32) -> bool {
+    match a {
+        .Message { seq: s, offset: o } => s == seq && std.f32.abs(o - offset) < 0.01f32,
+        _ => false,
+    }
+}
+
+fn anchor_is_bottom(a: ChatAnchor) -> bool {
+    match a {
+        .Bottom => true,
+        _ => false,
+    }
+}
+
+fn chat_test_channel(n: u64) -> ChannelState {
+    let msgs: Vec<ChatMessage> = []
+    for i in 1u64..n + 1u64 {
+        let m = test_msg("forsen", "bob", "row")
+        m.seq = i
+        msgs.push(move m)
+    }
+    ChannelState { messages: move msgs }
+}
+
+test "state chat scroll anchors to messages and follows tail" {
+    let heights: Vec<i64> = [ui.engine.units(30.0), ui.engine.units(30.0), ui.engine.units(30.0), ui.engine.units(30.0)]
+    let marks: Vec<bool> = [false, false, false, false]
+    let tails = CHAT_TAIL_TOP + CHAT_TAIL_BOTTOM
+    let cs = chat_test_channel(4u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_list: ui.VList.from(4u64, 0u64, heights, marks, 100.0 - tails, 0.0),
+        chat_heights: [30.0, 30.0, 30.0, 30.0],
+        chat_total_h: 120.0,
+        chat_view_h: 100.0,
+        chat_width: 400.0,
+        chat_font_pt: 13u64,
+    }
+    let max_scroll = 20.0 + tails
+    assert std.f32.abs(chat_anchor_scroll(p, cs) - max_scroll) < 0.01f32
+    let _ = p.chat_list.scroll_to(1_000_000_000i64)
+    assert p.chat_list.offset() == ui.engine.units(max_scroll)
+    scroll_pane(mut p, cs, 0.0 - 5.0)
+    assert anchor_is_message(p.chat_anchor, 1u64, 23.5f32)
+    assert std.f32.abs(chat_anchor_scroll(p, cs) - (max_scroll - 5.0f32)) < 0.01f32
+    scroll_pane(mut p, cs, 0.0 - 100.0)
+    assert anchor_is_message(p.chat_anchor, 1u64, 0.0f32 - CHAT_TAIL_TOP)
+    assert chat_anchor_scroll(p, cs) == 0.0f32
+    scroll_pane(mut p, cs, 5.0)
+    assert anchor_is_message(p.chat_anchor, 1u64, 5.0f32 - CHAT_TAIL_TOP)
+    scroll_pane(mut p, cs, 100.0)
+    assert anchor_is_bottom(p.chat_anchor)
+    assert std.f32.abs(chat_anchor_scroll(p, cs) - max_scroll) < 0.01f32
+}
+test "state chat anchor locks scroll when new messages arrive" {
+    let cs1 = chat_test_channel(4u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_heights: [30.0, 30.0, 30.0, 30.0],
+        chat_first_seq: 1u64,
+        chat_total_h: 120.0,
+        chat_view_h: 80.0,
+        chat_width: 400.0,
+        chat_font_pt: 13u64,
+        chat_timestamps: false,
+        chat_anchor: ChatAnchor.Message { seq: 2u64, offset: 7.0f32 },
+    }
+    let locked = chat_anchor_scroll(p, cs1)
+    assert std.f32.abs(locked - (CHAT_TAIL_TOP + 30.0 + 7.0f32)) < 0.01f32
+    let cs2 = chat_test_channel(6u64)
+    let synced = sync_chat_pane(mut p, cs2, 400.0, 80.0, 13u64, false)
+    assert synced && p.chat_heights.len() == 6u64
+    // Appending rows below the anchor leaves the visible position untouched.
+    assert std.f32.abs(chat_anchor_scroll(p, cs2) - locked) < 0.01f32
+    assert anchor_is_message(p.chat_anchor, 2u64, 7.0f32)
+}
+test "state chat anchor compensates for row height changes above" {
+    let cs = chat_test_channel(4u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_heights: [40.0, 40.0, 40.0, 40.0],
+        chat_total_h: 160.0,
+        chat_view_h: 60.0,
+        chat_anchor: ChatAnchor.Message { seq: 3u64, offset: 4.0f32 },
+    }
+    assert std.f32.abs(chat_anchor_scroll(p, cs) - (CHAT_TAIL_TOP + 80.0 + 4.0f32)) < 0.01f32
+    // Reflow grows the two rows above the anchored third row.
+    p.chat_heights[0u64] = 70.0f32
+    p.chat_heights[1u64] = 60.0f32
+    p.chat_total_h = 210.0f32
+    assert std.f32.abs(chat_anchor_scroll(p, cs) - (CHAT_TAIL_TOP + 130.0 + 4.0f32)) < 0.01f32
+}
+test "state chat scroll observation keeps user scroll position" {
+    let cs = chat_test_channel(4u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_heights: [30.0, 30.0, 30.0, 30.0],
+        chat_total_h: 120.0,
+        chat_view_h: 100.0,
+        chat_scene_scroll: 34.5f32,
+        chat_anchor: ChatAnchor.Bottom,
+    }
+    assert observe_chat_scroll(mut p, cs, 29.5f32, 34.5f32)
+    assert anchor_is_message(p.chat_anchor, 1u64, 23.5f32)
+    // New content while anchored is not user movement and must not move the view.
+    p.chat_total_h = 150.0f32
+    assert !observe_chat_scroll(mut p, cs, 29.5f32, 64.5f32)
+    assert std.f32.abs(chat_anchor_scroll(p, cs) - 29.5f32) < 0.01f32
+    // Scrolling back to the tail re-engages Bottom.
+    assert observe_chat_scroll(mut p, cs, 64.5f32, 64.5f32)
+    assert anchor_is_bottom(p.chat_anchor)
+    // Growth while following stays pinned without counting as user movement.
+    p.chat_total_h = 180.0f32
+    assert !observe_chat_scroll(mut p, cs, 64.5f32, 94.5f32)
+    assert anchor_is_bottom(p.chat_anchor)
+    assert std.f32.abs(chat_anchor_scroll(p, cs) - 94.5f32) < 0.01f32
+}
+test "state chat bottom ignores layout rounding drift" {
+    let cs = chat_test_channel(4u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_heights: [30.0, 30.0, 30.0, 30.0],
+        chat_total_h: 120.0,
+        chat_view_h: 100.0,
+        chat_scene_scroll: 34.5f32,
+        chat_anchor: ChatAnchor.Bottom,
+    }
+    // A measured row shrinking by a point clamps the scene 1 pt short of the computed tail.
+    assert observe_chat_scroll(mut p, cs, 33.5f32, 34.5f32)
+    assert anchor_is_bottom(p.chat_anchor)
+    assert std.f32.abs(p.chat_scene_scroll - 33.5f32) < 0.01f32
+    // A real scroll away from the tail still anchors to a message.
+    assert observe_chat_scroll(mut p, cs, 29.0f32, 34.5f32)
+    assert anchor_is_message(p.chat_anchor, 1u64, 23.0f32)
+}
+test "state chat bottom stays pinned when scene clamps to a smaller range on resize" {
+    let cs = chat_test_channel(4u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_heights: [30.0, 30.0, 30.0, 30.0],
+        chat_total_h: 120.0,
+        chat_view_h: 60.0,
+        chat_scene_scroll: 74.5f32,
+        chat_anchor: ChatAnchor.Bottom,
+    }
+    // Window grew taller so fit_scrolls clamped off to most (34.5) before chat_view_h updated.
+    assert observe_chat_scroll(mut p, cs, 34.5f32, 34.5f32)
+    assert anchor_is_bottom(p.chat_anchor)
+    // Growing until all rows fit (most == 0) also stays pinned to Bottom.
+    assert observe_chat_scroll(mut p, cs, 0.0f32, 0.0f32)
+    assert anchor_is_bottom(p.chat_anchor)
+    // Scrolling above the scene's clamped tail still detaches to a message.
+    p.chat_scene_scroll = 34.5f32
+    assert observe_chat_scroll(mut p, cs, 25.0f32, 34.5f32)
+    assert anchor_is_message(p.chat_anchor, 1u64, 19.0f32)
+}
+test "state chat scrollbar tracks geometry and drags" {
+    let cs = chat_test_channel(4u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_heights: [30.0, 30.0, 30.0, 30.0],
+        chat_total_h: 120.0,
+        chat_view_h: 100.0,
+        chat_width: 400.0,
+        chat_font_pt: 13u64,
+    }
+    let total = 120.0 + CHAT_TAIL_TOP + CHAT_TAIL_BOTTOM
+    let want_thumb_h = 100.0f32 * (100.0f32 / total)
+    let travel = 100.0f32 - want_thumb_h
+    let (thumb_y, thumb_h) = match chat_scroll_thumb(p, cs) {
+        .Some(t) => t,
+        .None => { assert false; return }
+    }
+    assert std.f32.abs(thumb_h - want_thumb_h) < 0.01f32
+    assert std.f32.abs(thumb_y - travel) < 0.01f32
+    // Grab the bottom thumb and drag it to the top.
+    let grab_y = travel + want_thumb_h * 0.5f32
+    assert drag_chat_scroll(mut p, cs, CHAT_SCROLL_DRAG_START, grab_y)
+    assert p.chat_scroll_dragging
+    assert drag_chat_scroll(mut p, cs, CHAT_SCROLL_DRAG_MOVE, want_thumb_h * 0.5f32)
+    assert chat_anchor_scroll(p, cs) == 0.0f32
+    assert anchor_is_message(p.chat_anchor, 1u64, 0.0f32 - CHAT_TAIL_TOP)
+    // Drag back to the bottom and re-engage tail following.
+    assert drag_chat_scroll(mut p, cs, CHAT_SCROLL_DRAG_MOVE, travel + want_thumb_h * 0.5f32)
+    assert std.f32.abs(chat_anchor_scroll(p, cs) - chat_max_scroll(p)) < 0.01f32
+    assert anchor_is_bottom(p.chat_anchor)
+    // Pressing the track above the thumb jumps to the top.
+    assert drag_chat_scroll(mut p, cs, CHAT_SCROLL_DRAG_START, 2.0f32)
+    assert chat_anchor_scroll(p, cs) == 0.0f32
+    assert drag_chat_scroll(mut p, cs, CHAT_SCROLL_DRAG_END, 2.0f32)
+    assert !p.chat_scroll_dragging
+    // A chat that fits has no scrollbar and ignores drags.
+    let short = PaneState { channel: "forsen", chat_total_h: 40.0, chat_view_h: 100.0 }
+    assert chat_scroll_thumb(short, cs) is .None
+    assert !drag_chat_scroll(mut short, cs, CHAT_SCROLL_DRAG_START, 5.0f32)
+}
+
+test "state chat return-to-bottom reveal threshold and slide animation" {
+    let cs = chat_test_channel(4u64)
+    let p = PaneState {
+        channel: "forsen",
+        chat_heights: [100.0f32, 100.0f32, 100.0f32, 100.0f32],
+        chat_total_h: 400.0f32,
+        chat_view_h: 100.0f32,
+    }
+    let max = chat_max_scroll(p)
+    assert !chat_want_jump_bottom(p, cs)
+    assert chat_jump_bottom_progress(p) == 0.0f32
+    // Within CHAT_BOTTOM_SLOP stays hidden even if anchored to a message.
+    p.chat_anchor = chat_anchor_at(p, cs, max - 2.0f32, max)
+    assert !chat_want_jump_bottom(p, cs)
+    // Scrolling up a little (under the reveal distance) still keeps the button hidden.
+    scroll_pane(mut p, cs, -20.0f32)
+    assert !chat_want_jump_bottom(p, cs)
+    assert p.chat_jump_anim is .None
+    assert chat_jump_bottom_progress(p) == 0.0f32
+    // Past the reveal distance starts the slide-in animation from hidden.
+    scroll_pane(mut p, cs, 0.0f32 - CHAT_JUMP_REVEAL_DIST - 20.0f32)
+    assert chat_want_jump_bottom(p, cs)
+    assert p.chat_jump_anim is .Some(_)
+    assert chat_jump_bottom_progress(p) == 0.0f32
+    for _ in 0..80u64 {
+        if p.chat_jump_anim is .None { break }
+        let _ = step_chat_jump_anim(mut p, 0.016f32)
+    }
+    assert p.chat_jump_anim is .None
+    assert std.f32.abs(chat_jump_bottom_progress(p) - 1.0f32) < 0.001f32
+    // Triggering return-to-bottom starts both the glide and the slide-out animation.
+    scroll_pane_to_bottom(mut p, cs)
+    assert p.chat_scroll_anim is .Some(_)
+    assert !chat_want_jump_bottom(p, cs)
+    assert p.chat_jump_anim is .Some(_)
+    for _ in 0..80u64 {
+        if p.chat_jump_anim is .None { break }
+        let _ = step_chat_jump_anim(mut p, 0.016f32)
+    }
+    assert p.chat_jump_anim is .None
+    assert chat_jump_bottom_progress(p) == 0.0f32
+    // A user scroll cancels the glide and slides the button back in.
+    scroll_pane(mut p, cs, -10.0f32)
+    assert p.chat_scroll_anim is .None
+    assert chat_want_jump_bottom(p, cs)
+    assert p.chat_jump_anim is .Some(_)
+    // Letting the glide finish lands back on Bottom and hides the button.
+    scroll_pane_to_bottom(mut p, cs)
+    for _ in 0..80u64 {
+        if p.chat_scroll_anim is .None { break }
+        let _ = step_chat_scroll_anim(mut p, cs, 0.016f32)
+    }
+    assert anchor_is_bottom(p.chat_anchor)
+    assert !chat_want_jump_bottom(p, cs)
+    for _ in 0..80u64 {
+        if p.chat_jump_anim is .None { break }
+        let _ = step_chat_jump_anim(mut p, 0.016f32)
+    }
+    assert chat_jump_bottom_progress(p) == 0.0f32
+}
+
+test "state migrates legacy account and supports multiple accounts" {
+    let layout = LayoutFile.defaults()
+    let legacy = AccountFile { login: "ada", token: "t", client_id: "c", refresh: "r" }
+    let (d1, s1) = init_session(Settings {}, layout, legacy)
+    assert s1.accounts.len() == 1u64 && s1.active_login == "ada" && d1.active_login == "ada" && d1.account_token == "t"
+    assert is_signed_in(s1)
+    let multi = AccountFile {
+        accounts: [
+            AccountEntry { login: "ada", token: "ta", client_id: "c", refresh: "ra" },
+            AccountEntry { login: "bob", token: "tb", client_id: "c", refresh: "rb" },
+        ],
+        active_login: "bob",
+    }
+    let (d2, s2) = init_session(Settings {}, LayoutFile.defaults(), multi)
+    assert s2.accounts.len() == 2u64 && s2.active_login == "bob" && d2.active_login == "bob" && d2.account_token == "tb"
+    let (m1, h1) = classify_message(d2, "bob", "mentions ada")
+    assert !m1 && !h1
+    let (m2, h2) = classify_message(d2, "carol", "hey ada and bob")
+    assert m2 && h2
+    let (m3, h3) = classify_message(d2, "ada", "hello bob")
+    assert !m3 && !h3
+    let back = std.json.decode<AccountFile>(std.json.encode(multi))?
+    assert back.accounts.len() == 2u64 && back.active_login == "bob" && back.accounts[1u64].token == "tb"
+    let old = std.json.decode<AccountFile>("{\"login\":\"old\",\"token\":\"t\",\"client_id\":\"c\",\"refresh\":\"\"}")?
+    assert old.login == "old" && old.accounts.len() == 0u64
+}
+
+test "state chat pane reflows on width change and keeps arriving messages" {
+    let m1 = test_msg("forsen", "bob", "one two three four five six seven eight nine ten")
+    m1.seq = 1u64
+    let cs1 = ChannelState { messages: [move m1] }
+    let p = PaneState { channel: "forsen", chat_view_h: 300.0, chat_width: 520.0, chat_font_pt: 13u64, chat_timestamps: true }
+    assert sync_chat_pane(mut p, cs1, 520.0, 300.0, 13u64, true)
+    assert p.chat_heights.len() == 1u64 && p.chat_total_h > 0.0f32
+    let wide_h = p.chat_heights[0u64]
+    // Narrowing the viewport changes the wrap width and rebuilds row heights.
+    assert sync_chat_pane(mut p, cs1, 220.0, 300.0, 13u64, true)
+    assert p.chat_width == 220.0f32
+    assert p.chat_heights[0u64] > wide_h
+    // A new message arriving while the width changes is included in the same rebuild.
+    let m2 = test_msg("forsen", "carol", "later")
+    m2.seq = 2u64
+    let cs2 = ChannelState { messages: [test_msg("forsen", "bob", "one two three four five six seven eight nine ten"), move m2] }
+    cs2.messages[0u64].seq = 1u64
+    assert sync_chat_pane(mut p, cs2, 280.0, 300.0, 13u64, true)
+    assert p.chat_heights.len() == 2u64 && p.chat_width == 280.0f32
+    // Same width only appends the new row without rebuilding the old one.
+    let m3 = test_msg("forsen", "dave", "third")
+    m3.seq = 3u64
+    let cs3 = ChannelState { messages: [
+        test_msg("forsen", "bob", "one two three four five six seven eight nine ten"),
+        test_msg("forsen", "carol", "later"),
+        move m3,
+    ] }
+    cs3.messages[0u64].seq = 1u64
+    cs3.messages[1u64].seq = 2u64
+    assert sync_chat_pane(mut p, cs3, 280.0, 300.0, 13u64, true)
+    assert p.chat_heights.len() == 3u64
+}
+
+test "state chat height estimate accounts for hard newlines" {
+    let one = test_msg("forsen", "bob", "abcd")
+    let multi = test_msg("forsen", "bob", "ab\ncd\n\nef")
+    let h1 = estimate_chat_height(one, 400.0, 13u64, true)
+    let h2 = estimate_chat_height(multi, 400.0, 13u64, true)
+    assert h2 > h1 + 30.0f32
+}
+
+test "state height-only resize preserves measured chat row heights" {
+    let m = test_msg("forsen", "bob", "a fairly long line that wraps into several rows in a thin window and is taller than the estimate")
+    m.seq = 1u64
+    let cs = ChannelState { messages: [move m] }
+    let p = PaneState { channel: "forsen", chat_width: 260.0, chat_view_h: 700.0, chat_font_pt: 13u64, chat_timestamps: true }
+    assert sync_chat_pane(mut p, cs, 260.0, 700.0, 13u64, true)
+    // Simulate a measurement pass updating the realized row to its real height.
+    p.chat_heights[0u64] = 91.5f32
+    p.chat_total_h = 91.5f32
+    assert p.chat_list.resize(0u64, 91.5f32)
+    assert sync_chat_pane(mut p, cs, 260.0, 860.0, 13u64, true)
+    assert p.chat_view_h == 860.0f32
+    assert std.f32.abs(p.chat_heights[0u64] - 91.5f32) < 0.01f32
+    assert std.f32.abs(p.chat_total_h - 91.5f32) < 0.01f32
+}
+
+test "state chat pane grows virtual list past initial capacity without resize" {
+    let m0 = test_msg("forsen", "bob", "first")
+    m0.seq = 1u64
+    let cs = ChannelState { messages: [move m0] }
+    let p = PaneState { channel: "forsen", chat_width: 400.0, chat_view_h: 300.0, chat_font_pt: 13u64, chat_timestamps: true }
+    assert sync_chat_pane(mut p, cs, 400.0, 300.0, 13u64, true)
+    // Simulate measuring row 0 so we verify capacity growth preserves it.
+    p.chat_heights[0u64] = 77.5f32
+    p.chat_total_h = 77.5f32
+    assert p.chat_list.resize(0u64, 77.5f32)
+    // Append well past the initial +64 VList headroom without changing viewport size.
+    for i in 1u64..100u64 {
+        let m = test_msg("forsen", "bob", "hello")
+        m.seq = i + 1u64
+        cs.messages.push(move m)
+        assert sync_chat_pane(mut p, cs, 400.0, 300.0, 13u64, true)
+    }
+    assert p.chat_heights.len() == 100u64
+    assert p.chat_list.len() == 100u64
+    assert p.chat_list.shown().end == 100u64
+    assert std.f32.abs(p.chat_heights[0u64] - 77.5f32) < 0.01f32
+    // Also grow across a single large batch (e.g. returning from background).
+    for i in 100u64..260u64 {
+        let m = test_msg("forsen", "bob", "batch")
+        m.seq = i + 1u64
+        cs.messages.push(move m)
+    }
+    assert sync_chat_pane(mut p, cs, 400.0, 300.0, 13u64, true)
+    assert p.chat_heights.len() == 260u64
+    assert p.chat_list.len() == 260u64
+    assert p.chat_list.shown().end == 260u64
+    assert std.f32.abs(p.chat_heights[0u64] - 77.5f32) < 0.01f32
 }

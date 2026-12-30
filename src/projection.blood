@@ -1,0 +1,202 @@
+namespace blood_chat
+
+fn queue_rules(mut s: AppState) {
+    s.outbox.push(.SetRules { highlights: s.settings.highlights.clone(), ignores: s.settings.ignores.clone() })
+}
+
+fn desktop_join(mut s: AppState, ch: str) {
+    if joined_contains(s.joined, ch) { return }
+    let _ = add_channel(mut s, ch)
+    s.outbox.push(.Join { channel: ch.clone() })
+}
+
+fn project_event(mut s: AppState, move ev: ServerEvent) {
+    match ev {
+        .Pong | .Asset { .. } => (),
+        .Rules { highlights, ignores } => {
+            s.settings.highlights = move highlights
+            s.settings.ignores = move ignores
+            s.highlight_input.set(join_list(s.settings.highlights, ", "))
+            s.ignore_input.set(join_list(s.settings.ignores, ", "))
+        },
+        .Welcome { .. } | .SnapshotEnd { .. } => (),
+        .SnapshotBegin { channel } => {
+            if channel.len == 0 { s.meta = ChatMetadata {} }
+            else {
+                let _ = s.meta.emotes_channel.remove(channel.clone())
+                let _ = s.meta.badges_channel.remove(channel.clone())
+            }
+        },
+        .ChannelsChanged { joined } => {
+            if s.follow_joined {
+                let old = s.joined.clone()
+                for ch in old {
+                    if !joined_contains(joined, ch) {
+                        remove_desktop_channel(mut s, ch)
+                    }
+                }
+                for ch in joined {
+                    if !joined_contains(s.joined, ch) {
+                        let _ = add_channel(mut s, ch)
+                        s.pending_save = true
+                    }
+                }
+            }
+            s.joined = move joined
+        },
+        .ChannelState { channel, live, display, history, has_older } => {
+            // Replacing retained rows must not count history as new activity.
+            for i in 0..history.len() { remember_user_color(mut s, history[i].author.clone(), history[i].color) }
+            let cs = s.channels.remove(channel.clone()) ?? ChannelState {}
+            let _ = s.resyncing.remove(channel.clone())
+            cs.messages = move history
+            cs.live = live
+            cs.has_older = has_older
+            cs.loading_older = false
+            s.channels.insert(channel.clone(), move cs)
+            ensure_composer(mut s, channel.clone())
+            set_display_name(mut s, channel, display)
+            if s.user_window.open { rebuild_user_window(mut s) }
+        },
+        .HistoryPage { channel, messages, has_older } => {
+            if !s.channels.contains(channel.clone()) { return }
+            let cs = s.channels.remove(channel.clone()) ?? ChannelState {}
+            cs.loading_older = false
+            cs.has_older = has_older
+            let first = if cs.messages.len() > 0u64 { cs.messages[0u64].seq } else { 0u64 }
+            let older: Vec<ChatMessage> = []
+            for m in move messages {
+                if first == 0u64 || m.seq < first {
+                    remember_user_color(mut s, m.author.clone(), m.color)
+                    older.push(move m)
+                }
+            }
+            if older.len() > 0u64 {
+                let merged: Vec<ChatMessage> = []
+                for m in move older { merged.push(move m) }
+                let existing = std.mem.replace(mut cs.messages, Vec.new<ChatMessage>())
+                for m in move existing { merged.push(move m) }
+                cs.messages = move merged
+            }
+            s.channels.insert(channel, move cs)
+            if s.user_window.open { rebuild_user_window(mut s) }
+        },
+        .SendQueued { command_id } => {
+            if command_id != 0 && command_id == s.pending_send_id {
+                let ch = s.pending_send_channel.clone()
+                let text = s.pending_send_text.clone()
+                if s.history.len() == 0 || s.history[s.history.len() - 1] != text { s.history.push(text.clone()) }
+                s.history_pos = s.history.len()
+                s.history_draft = ""
+                if std.text.trim(composer_text(s, ch)) == text { composer_set(mut s, ch, "") }
+                s.pending_send_id = 0
+                s.pending_send_text = ""
+            }
+        },
+        .Error { command_id, message } => {
+            if command_id == s.pending_send_id { s.pending_send_id = 0; s.pending_send_text = "" }
+            toast(mut s, message)
+        },
+        .Resync { channel } => s.outbox.push(.Subscribe { channels: [channel] }),
+        .Status { text, online } => {
+            s.status_text = text
+            s.online = online
+        },
+        .Message { msg } => {
+            if s.channels.get_view(msg.channel) is .Some(cs) {
+                if cs.messages.len() > 0 {
+                    let last = cs.messages[cs.messages.len() - 1].seq
+                    if msg.seq <= last { return }
+                    if msg.seq != last + 1 {
+                        if !s.resyncing.contains(msg.channel) {
+                            s.resyncing.insert(msg.channel.clone())
+                            s.outbox.push(.Subscribe { channels: [msg.channel.clone()] })
+                        }
+                        return
+                    }
+                }
+            } else { return }
+            if msg.highlight && s.settings.notifications {
+                let title = display_name_for(s, msg.channel.clone())
+                title.push(" · ")
+                title.push(msg.display.clone())
+                s.pending_note = true
+                s.pending_note_title = title
+                s.pending_note_body = if msg.text.len > 150u64 { cat2(msg.text[0u64..150u64].clone(), "…") } else { msg.text.clone() }
+            }
+            project_message(mut s, move msg)
+        },
+        .EmoteSet { channel, provider, scope, emotes } => {
+            merge_emotes(mut s.meta, channel, provider, scope, move emotes)
+            if s.modal is Modal.Emotes && (s.picker_channel == channel || channel.len == 0u64) {
+                refresh_picker_items(mut s)
+            }
+        },
+        .BadgeSet { channel, badges } => merge_badges(mut s.meta, channel, move badges),
+        .AccountsChanged { accounts, active, client_id, reset_badges, reset_emotes, validated } => {
+            s.accounts = move accounts
+            s.active_login = active
+            s.account_client_id = client_id
+            if reset_badges { clear_badges(mut s.meta) }
+            if reset_emotes {
+                clear_twitch_emotes(mut s.meta)
+                if s.modal is Modal.Emotes { refresh_picker_items(mut s) }
+            }
+            if validated {
+                if s.auth_waiting { s.pending_focus_app = true }
+                s.auth_waiting = false
+                s.device_code = ""
+                s.token_input.set("")
+                s.account_msg = ""
+            }
+        },
+        .Removed { login, message, accounts, active, client_id } => {
+            s.accounts = move accounts
+            s.active_login = active
+            s.account_client_id = client_id
+            if s.accounts.len() == 0 {
+                clear_badges(mut s.meta)
+                clear_twitch_emotes(mut s.meta)
+                if s.modal is Modal.Emotes { refresh_picker_items(mut s) }
+            }
+            s.auth_waiting = false
+            s.device_code = ""
+            if message.len == 0 { s.token_input.set("") }
+            s.account_msg = message
+            toast(mut s, cat2("Signed out ", display_name_for(s, login)))
+        },
+        .Live { channel, live, display } => {
+            let _ = s.channels.modify(channel.clone(), |mut c| { c.live = live })
+            set_display_name(mut s, channel, display)
+        },
+        .Image { key, w, h, frames } => {
+            let _ = s.pending_images.remove(key.clone())
+            let pf: Vec<PendingFrame> = []
+            for f in move frames { pf.push(PendingFrame { pixels: f.pixels, delay_ms: f.delay_ms }) }
+            s.pending_uploads.push(PendingImage { key, w, h, frames: move pf })
+        },
+        .ImageFailed { key } => {
+            let _ = s.pending_images.remove(key.clone())
+            let _ = s.failed_images.insert(key)
+        },
+        .AuthBrowser { url } => {
+            s.auth_waiting = true
+            s.device_code = ""
+            s.device_uri = url.clone()
+            s.account_msg = "Waiting for you to authorize in your browser…".clone()
+            s.pending_open_url = url.clone()
+        },
+        .AuthFail { message } => {
+            s.account_msg = message.clone()
+            s.auth_waiting = false
+            s.device_code = ""
+        },
+        .DeviceCode { user_code, verification_uri } => {
+            s.device_code = user_code
+            s.device_uri = if verification_uri.len > 0u64 { verification_uri } else { "https://www.twitch.tv/activate".clone() }
+            s.auth_waiting = true
+            s.account_msg = "Waiting for you to authorize in the browser…".clone()
+            s.pending_open_url = s.device_uri.clone()
+        },
+    }
+}

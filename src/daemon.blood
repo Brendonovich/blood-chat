@@ -1,0 +1,288 @@
+namespace blood_chat
+
+// The daemon's event loop owns the sockets and the core. Keep a descriptor
+// in exactly one slot; take ownership back for each turn and close on removal.
+struct SocketClient {
+    id: str
+    raw: i32
+    io: Wire = Wire {}
+}
+
+fn open_listener(path: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    // Caller already owns the lifetime lock on the sibling sentinel.
+    let _ = try std.sys.Fs.remove(path)
+    if std.os.target() is .Windows {
+        let fd = try {
+            std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {
+                reuse_addr: true, reuse_port: false, backlog: 16, v6_only: .None,
+            })?
+        } catch { _ => return .None }
+        let ok = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { _ => false }
+        if !ok { std.sys.Net.close_quiet(move fd); return .None }
+        let port = try { std.sys.Net.local_port(fd)? } catch { _ => {
+            std.sys.Net.close_quiet(move fd)
+            return .None
+        } }
+        let text = "127.0.0.1:${port.to_u64()}"
+        if !publish_addr(path, text) { std.sys.Net.close_quiet(move fd); return .None }
+        return .Some(move fd)
+    }
+    let fd = try { std.sys.Unix.listen_with_mode(path, 16, 0o600u32)? } catch { _ => return .None }
+    let ok = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { _ => false }
+    if !ok { std.sys.Net.close_quiet(move fd); return .None }
+    .Some(move fd)
+}
+
+fn accept_clients(mut clients: Vec<SocketClient>, listener: std.os.Fd, mut serial: u64, now: u64)
+    needs { std.sys.Unix, std.sys.Net, LocalHost } {
+    if std.os.target() is .Windows {
+        for _i in 0..8u64 {
+            let fd = try { std.sys.Net.accept_nonblocking(listener)? } catch { _ => return }
+            if clients.len() >= 16 || !configure_peer(fd) {
+                std.sys.Net.close_quiet(move fd)
+                continue
+            }
+            serial += 1
+            clients.push(SocketClient { id: "peer-${serial}", raw: std.os.into_raw(move fd), io: Wire { last_read: now } })
+        }
+        return
+    }
+    for _i in 0..8u64 {
+        let fd = try { std.sys.Unix.accept(listener)? } catch { _ => return }
+        if clients.len() >= 16 || !configure_peer(fd) {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        serial += 1
+        clients.push(SocketClient { id: "peer-${serial}", raw: std.os.into_raw(move fd), io: Wire { last_read: now } })
+    }
+}
+
+fn reject_frame(mut io: Wire, now: u64) -> bool {
+    io.closing = true
+    enqueue_line(mut io, std.json.encode(ServerEvent.Error { command_id: 0, message: "Invalid protocol frame" }), now)
+}
+
+fn meta_emote_key(channel: str, provider: u8, scope: u8, emotes: Vec<EmoteDef>) -> str {
+    let first = if emotes.len() > 0u64 { emotes[0u64].code.clone() } else { "" }
+    let last = if emotes.len() > 0u64 { emotes[emotes.len() - 1u64].code.clone() } else { "" }
+    let key: str = "E|"
+    key.push(channel.clone())
+    key.push("|")
+    key.push(fmt_usize(provider.to_u64()))
+    key.push("|")
+    key.push(fmt_usize(scope.to_u64()))
+    key.push("|")
+    key.push(fmt_usize(emotes.len()))
+    key.push("|")
+    key.push(first)
+    key.push("|")
+    key.push(last)
+    key
+}
+
+fn meta_badge_key(channel: str, badges: Vec<BadgeDef>) -> str {
+    let first = if badges.len() > 0u64 { badges[0u64].key.clone() } else { "" }
+    let last = if badges.len() > 0u64 { badges[badges.len() - 1u64].key.clone() } else { "" }
+    let key: str = "B|"
+    key.push(channel.clone())
+    key.push("|")
+    key.push(fmt_usize(badges.len()))
+    key.push("|")
+    key.push(first)
+    key.push("|")
+    key.push(last)
+    key
+}
+
+fn encoded_event_line(mut d: DaemonState, move ev: ServerEvent) -> str {
+    if d.meta_cache_rev != d.meta.revision {
+        d.meta_cache = Map.new<str, str>()
+        d.meta_cache_rev = d.meta.revision
+    }
+    if ev is .EmoteSet { channel, provider, scope, emotes } {
+        let key = meta_emote_key(channel, provider, scope, emotes)
+        if d.meta_cache.get_view(key.clone()) is .Some(line) { return line.to_owned() }
+        let line = std.json.encode(ev)
+        let _ = d.meta_cache.insert(key, line.clone())
+        return line
+    }
+    if ev is .BadgeSet { channel, badges } {
+        let key = meta_badge_key(channel, badges)
+        if d.meta_cache.get_view(key.clone()) is .Some(line) { return line.to_owned() }
+        let line = std.json.encode(ev)
+        let _ = d.meta_cache.insert(key, line.clone())
+        return line
+    }
+    std.json.encode(ev)
+}
+
+fn publish_events(mut io: Wire, mut d: DaemonState, id: str, now: u64) -> bool {
+    let events = drain_events(mut d, id)
+    for ev in move events {
+        // Image is local-only. Only an Asset reference may cross the wire.
+        if ev is .Image { .. } { return false }
+        let line = encoded_event_line(mut d, move ev)
+        if !enqueue_line(mut io, line, now) { return false }
+    }
+    true
+}
+
+fn server_turn(mut io: Wire, fd: std.os.Fd, id: str, mut d: DaemonState, w: WorkerQueues, now: u64, mut stop: bool) -> bool needs { std.sys.Net } {
+    if io.closing { return flush_wire(mut io, fd, now) }
+    if !read_wire(mut io, fd, now) { return false }
+    if !publish_events(mut io, mut d, id, now) { return false }
+    for _i in 0..64u64 {
+        let line = next_record(mut io, now) ?? break
+        if line.len == 0 || line.len > 65536 { return reject_frame(mut io, now) }
+        let cmd = try { std.json.decode<ClientCommand>(line)? } catch { _ => return reject_frame(mut io, now) }
+        if !io.ready {
+            if !(cmd is .Hello { version } && version == PROTOCOL_VERSION) { return reject_frame(mut io, now) }
+            io.ready = true
+        } else if cmd is .Hello { .. } { return reject_frame(mut io, now) }
+        if cmd is .RequestImage { key } && (key.len > 4096 || d.requested_images.len() >= 4096) {
+            return reject_frame(mut io, now)
+        }
+        if cmd is .SetRules { highlights, ignores } && highlights.len() + ignores.len() > 1024 {
+            return reject_frame(mut io, now)
+        }
+        if cmd is .Close { return false }
+        if cmd is .Stop { stop = true; return false }
+        // Expand a batch one channel at a time so a repeated Subscribe
+        // cannot allocate an unbounded list of retained histories.
+        if cmd is .Subscribe { channels } {
+            if channels.len() > 256 { return reject_frame(mut io, now) }
+            for ch in channels {
+                handle_command(mut d, w, id, .Subscribe { channels: [ch.clone()] })
+                if !publish_events(mut io, mut d, id, now) { return false }
+            }
+        } else {
+            handle_command(mut d, w, id, move cmd)
+            if !publish_events(mut io, mut d, id, now) { return false }
+        }
+    }
+    flush_wire(mut io, fd, now)
+}
+
+fn serve(listener: std.os.Fd, mut d: DaemonState, w: WorkerQueues, dir: str)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, LocalHost } {
+    let clients: Vec<SocketClient> = []
+    let serial: u64 = 0
+    let next_tick: u64 = 0
+    let stop = false
+    d.asset_serial = now_ns()
+    while !stop {
+        let now = now_ns()
+        accept_clients(mut clients, listener, mut serial, now)
+        if now >= next_tick {
+            next_tick = now + 50000000
+            tick_core(mut d, w)
+            publish_assets(mut d, dir)
+        }
+        let i: u64 = 0
+        let pending_wire = false
+        while i < clients.len() && !stop {
+            let id = clients[i].id.clone()
+            let fd = std.os.from_raw(clients[i].raw)
+            if server_turn(mut clients[i].io, fd, id, mut d, w, now, mut stop) {
+                clients[i].raw = std.os.into_raw(move fd)
+                if clients[i].io.tx.len() > 0u64 { pending_wire = true }
+                i += 1
+            } else {
+                std.sys.Net.close_quiet(move fd)
+                close_client(mut d, w, id)
+                let _ = try clients.remove(i)
+            }
+        }
+        if !persist_daemon(mut d) {
+            if d.status_text != "Could not save daemon state" {
+                d.status_text = "Could not save daemon state"
+                route(mut d, .Status { text: "Could not save daemon state", online: false })
+            }
+        }
+        // A blocked partial write should retry promptly instead of waiting a full
+        // domain-tick poll interval.
+        if pending_wire { sleep_ms(1) } else { sleep_ms(10) }
+    }
+    for peer in clients {
+        std.sys.Net.close_quiet(std.os.from_raw(peer.raw))
+        close_client(mut d, w, peer.id)
+    }
+    let _ = persist_daemon(mut d)
+}
+
+fn daemon_role() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Random, std.sys.Process, LocalHost, IrcTls, http.Client, std.tasks.Tasks } {
+    if !prepare_runtime() { return 2 }
+    let path = socket_path()
+    let lock = try { std.sys.Fs.try_lock_path(path)? } catch { _ => return 3 }
+    let .Some(guard) = move lock else { return 0 }
+    defer guard.release()
+    ensure_dir(config_dir())
+    ensure_dir(logs_dir())
+    let d = restore_daemon() ?? return 4
+    let .Some(listener) = open_listener(path) else { return 5 }
+    defer { let _ = try std.sys.Fs.remove(path) }
+    defer std.sys.Net.close_quiet(move listener)
+    let dir = runtime_dir()
+    {
+        let w = worker_queues()
+        let log_dir = logs_dir()
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        start_core(d, w)
+        let rc = scope {
+            let t_irc = fork {
+                let a = w.cmd_q.share(); let b = w.evt_q.share(); let c = w.meta_q.share(); let q = quit.share()
+                irc_worker(a, b, c, q, log_dir.clone())
+                q.release_atomic(); c.release_mutex(); b.release_mutex(); a.release_mutex()
+            }
+            let t_writer = fork {
+                let a = w.send_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                writer_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_meta = fork {
+                let a = w.meta_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                meta_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img1 = fork {
+                let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                image_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img2 = fork {
+                let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                image_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img3 = fork {
+                let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                image_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_img4 = fork {
+                let a = w.img_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                image_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            let t_auth = fork {
+                let a = w.auth_q.share(); let b = w.evt_q.share(); let q = quit.share()
+                auth_worker(a, b, q)
+                q.release_atomic(); b.release_mutex(); a.release_mutex()
+            }
+            serve(listener, mut d, w, dir)
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move t_irc)
+            let _ = std.tasks.Task.join(move t_writer)
+            let _ = std.tasks.Task.join(move t_meta)
+            let _ = std.tasks.Task.join(move t_img1)
+            let _ = std.tasks.Task.join(move t_img2)
+            let _ = std.tasks.Task.join(move t_img3)
+            let _ = std.tasks.Task.join(move t_img4)
+            let _ = std.tasks.Task.join(move t_auth)
+            0u8
+        }
+        release_workers(move w); quit.release_atomic()
+        rc
+    }
+}

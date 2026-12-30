@@ -1,0 +1,207 @@
+namespace blood_chat
+
+test "daemon migration merges normalized legacy joins and valid panes only once" {
+    let layout = LayoutFile { channels: ["#ONE", "one", "!"], tabs: [
+        TabCfg { panes: [PaneCfg { channel: "two" }, PaneCfg { channel: "@One" }, PaneCfg { channel: "three" }] },
+    ] }
+    let cfg = migrate_membership(layout, Settings { highlights: [" hi ", "HI"], ignores: ["bob"] })
+    assert cfg.joined.len() == 2 && cfg.joined[0] == "one" && cfg.joined[1] == "two"
+    assert cfg.highlights.len() == 1 && cfg.highlights[0] == "hi" && cfg.ignores[0] == "bob"
+    cfg.joined = []
+    let saved = std.json.decode<DaemonFile>(std.json.encode(cfg))?
+    assert saved.joined.len() == 0
+}
+
+test "daemon socket lock stale recovery and private ordered wire" {
+    provide { LocalHost, std.sys.Host } {
+        let now = now_ns()
+        let path = "chat-${now}.sock"
+        defer { let _ = try std.sys.Fs.remove(".${path}.lock") }
+        let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { assert false; return }
+        defer lock.release()
+        if move std.sys.Fs.try_lock_path(path)? is .Some(other) { other.release(); assert false }
+        let stale = std.sys.Unix.listen_with_mode(path, 1, 0o600u32)?
+        std.sys.Net.close_quiet(move stale)
+        defer { let _ = try std.sys.Fs.remove(path) }
+        let .Some(listener) = open_listener(path) else { assert false; return }
+        defer std.sys.Net.close_quiet(move listener)
+        assert (std.sys.Fs.stat(path)?.mode & 0o777u16) == 0o600u16
+        let .Some(a) = connect_local(path) else { assert false; return }
+        defer std.sys.Net.close_quiet(move a)
+        let b = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move b)
+        assert configure_peer(b) && std.sys.Unix.peer(b)?.uid() == LocalHost.uid()
+        let w = worker_queues()
+        defer release_workers(move w)
+        let d = init_core(AccountFile { login: "ada", token: "secret-A", refresh: "secret-R" })
+        hello(mut d, w, "other")
+        let tx = start_wire(now)
+        let io = Wire {}
+        let stop = false
+        assert enqueue_line(mut tx, std.json.encode(ClientCommand.Watch { channel: "one" }), now)
+        assert enqueue_line(mut tx, std.json.encode(ClientCommand.Send { command_id: 7, expected_login: "bob", channel: "one", text: "no" }), now)
+        assert enqueue_line(mut tx, std.json.encode(ClientCommand.Send { command_id: 8, expected_login: "ada", channel: "one", text: "yes" }), now)
+        assert enqueue_line(mut tx, std.json.encode(ClientCommand.SubmitToken { token: "secret-A", client_id: "public" }), now)
+        assert flush_wire(mut tx, a, now)
+        assert server_turn(mut io, b, "test", mut d, w, now, mut stop)
+        assert watches(d, "test", "one") && d.auth_owner == "test"
+        assert w.send_q.with_mutex { q => q.len() } == 1
+        w.evt_q.with_mutex { mut q => q.push(.LoginStarted); q.push(.AuthBrowser { url: "https://example.org" }) }
+        tick_core(mut d, w)
+        assert server_turn(mut io, b, "test", mut d, w, now, mut stop)
+        assert drain_events(mut d, "other").len() == 0
+        let phase: u64 = 0
+        for _i in 0..8u64 {
+            assert read_wire(mut tx, a, now)
+            loop {
+                let line = next_record(mut tx, now) ?? break
+                assert !line.contains("secret-A") && !line.contains("secret-R")
+                let ev = std.json.decode<ServerEvent>(line)?
+                match ev {
+                    .Welcome { .. } => { assert phase == 0; phase = 1 },
+                    .SnapshotEnd { channel: "" } => { assert phase == 1; phase = 2 },
+                    .ChannelState { channel: "one", .. } => { assert phase == 2; phase = 3 },
+                    .SnapshotEnd { channel: "one" } => { assert phase == 3; phase = 4 },
+                    .Error { command_id: 7, .. } => { assert phase == 4; phase = 5 },
+                    .SendQueued { command_id: 8 } => { assert phase == 5; phase = 6 },
+                    .AuthBrowser { .. } => { assert phase == 6; phase = 7 },
+                    _ => (),
+                }
+            }
+            if phase == 7 { break }
+        }
+        std.sys.Net.shutdown_write(a)?
+        assert phase == 7 && !server_turn(mut io, b, "test", mut d, w, now, mut stop)
+        close_client(mut d, w, "test")
+        assert !d.channels.contains("one") && d.auth_owner.len == 0 && d.cancelling_login
+    }
+}
+
+test "desktop reconnect replaces old sequences without replaying activity" {
+    let s = init_client(Settings {}, LayoutFile.defaults())
+    s.follow_joined = true
+    let ready = true
+    let box = std.sync.Shared.new_mutex(Mailbox {})
+    defer box.release_mutex()
+    composer_set(mut s, "forsen", "draft")
+    for seq in [99u64, 1u64] {
+        let msg = test_msg("forsen", "ada", "hello")
+        msg.seq = seq
+        box.with_mutex { mut m =>
+            m.reset = true
+            m.incoming = [.Welcome { version: PROTOCOL_VERSION }, .SnapshotBegin { channel: "" },
+                .ChannelsChanged { joined: ["forsen"] }, .SnapshotEnd { channel: "" },
+                .SnapshotBegin { channel: "forsen" },
+                .ChannelState { channel: "forsen", live: false, room_id: "", display: "", history: [move msg], has_older: false },
+                .SnapshotEnd { channel: "forsen" }]
+        }
+        receive_desktop(mut s, box, mut ready)
+        assert ready && !s.pending_note && composer_text(s, "forsen") == "draft"
+        assert s.channels.get_view("forsen") is .Some(c) && c.messages.len() == 1 && c.messages[0].seq == seq && c.unread == 0
+        assert s.outbox[s.outbox.len() - 1] is .Watch { channel: "forsen" }
+    }
+}
+
+test "wire rejects invalid UTF8 and keeps fragmented lines" {
+    let io = Wire {}
+    io.rx.push_bytes("part")
+    assert next_record(mut io, 1) is .None
+    io.rx.push_bytes("ial\nnext\n")
+    assert next_record(mut io, 2) is .Some("partial")
+    assert next_record(mut io, 2) is .Some("next")
+    let bad: Vec<u8> = [255, 10]
+    io.rx.push_bytes(bad.view_of())
+    assert next_record(mut io, 3) is .Some("")
+}
+
+test "asset slot preserves animation and rejects stale generations" {
+    provide { std.sys.Host } {
+        let dir = "chat-cache-${now_ns()}"
+        ensure_dir(dir)
+        defer { let _ = try std.sys.Fs.remove(dir) }
+        defer { let _ = try std.sys.Fs.remove(asset_path(dir, 1)) }
+        // Two 1x1 GIF frames, black then white, 50 and 100 ms.
+        let bytes: Vec<u8> = [
+            71,73,70,56,57,97,1,0,1,0,128,0,0,0,0,0,255,255,255,
+            33,249,4,0,5,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,68,1,0,
+            33,249,4,0,10,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,76,1,0,59,
+        ]
+        let size = bytes.len()
+        let d = DaemonState {}
+        d.downloads.push(Download { key: "gif", bytes })
+        publish_assets(mut d, dir)
+        assert d.assets.len() == 1 && d.assets[0].serial == 1
+        let image = read_asset(dir, "gif", 1, size)
+        assert image is .Image { frames, .. } && frames.len() == 2 && frames[0].delay_ms == 50 && frames[1].delay_ms == 100
+        assert read_asset(dir, "gif", 1 + ASSET_SLOTS, size) is .ImageFailed { .. }
+    }
+}
+
+// Drive the same background task used by the desktop against two consecutive
+// connections. A fresh epoch must accept a lower sequence after restart.
+test "IPC worker reconnects and replays history before new messages" {
+    provide { LocalHost, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = "chat-link-${now_ns()}"
+        assert LocalHost.directory(dir) == 1
+        defer { let _ = try std.sys.Fs.remove(dir) }
+        let path = cat2(dir, "/chat")
+        let .Some(listener) = open_listener(path) else { assert false; return }
+        defer { let _ = try std.sys.Fs.remove(path) }
+        defer std.sys.Net.close_quiet(move listener)
+        let w = worker_queues()
+        defer release_workers(move w)
+        let box = std.sync.Shared.new_mutex(Mailbox {})
+        defer box.release_mutex()
+        let quit = std.sync.Shared.new_atomic<bool>(false)
+        defer quit.release_atomic()
+        let s = init_client(Settings {}, LayoutFile.defaults())
+        s.follow_joined = true
+        let ready = false
+        scope {
+            let link = fork {
+                let m = box.share()
+                let q = quit.share()
+                ipc_worker(dir, path, m, q)
+                q.release_atomic()
+                m.release_mutex()
+            }
+            let rounds: u64 = 0
+            for name in ["before", "after"] {
+                let d = DaemonState {}
+                let _ = subscription(mut d, .Join { channel: "forsen" })
+                let _ = ingest(mut d, test_msg("forsen", "bob", name))
+                let deadline = now_ns() + 5000000000
+                let peers: Vec<SocketClient> = []
+                let serial: u64 = 0
+                while peers.len() == 0 && now_ns() < deadline {
+                    accept_clients(mut peers, listener, mut serial, now_ns())
+                    sleep_ms(5)
+                }
+                if peers.len() == 0 { break }
+                let fd = std.os.from_raw(peers[0].raw)
+                let stop = false
+                let sent = false
+                while now_ns() < deadline {
+                    if !server_turn(mut peers[0].io, fd, "test", mut d, w, now_ns(), mut stop) { break }
+                    receive_desktop(mut s, box, mut ready)
+                    if ready { send_desktop(mut s, box) }
+                    if !sent && watches(d, "test", "forsen") {
+                        let event = ingest(mut d, test_msg("forsen", "bob", "live"))
+                        dispatch(mut d, move event, w)
+                        sent = true
+                    }
+                    if s.channels.get_view("forsen") is .Some(c) && c.messages.len() == 2 && c.messages[0].text == name && c.messages[1].text == "live" {
+                        rounds += 1
+                        break
+                    }
+                    sleep_ms(5)
+                }
+                std.sys.Net.close_quiet(move fd)
+                close_client(mut d, w, "test")
+            }
+            quit.with { q => q.store(true, .Relaxed) }
+            let _ = std.tasks.Task.join(move link)
+            assert rounds == 2
+        }
+    }
+}

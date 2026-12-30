@@ -1,0 +1,1266 @@
+namespace blood_chat
+
+// Headless UI tests for resizing, message reflow and live message arrival.
+
+struct UiFixture {
+    state: AppState
+    draws: u64 = 0u64
+    vw: f32 = 520.0f32
+    vh: f32 = 900.0f32
+}
+
+fn uit_fixture() -> UiFixture {
+    let layout = LayoutFile {
+        channels: ["forsen"],
+        tabs: [TabCfg { panes: [PaneCfg { channel: "forsen" }], active: 0u64 }],
+        active_tab: 0u64,
+    }
+    let state = init_client(Settings {}, layout)
+    UiFixture { state }
+}
+
+fn uit_msg(author: str, text: str) -> ChatMessage {
+    ChatMessage {
+        seq: 0u64, id: "", channel: "forsen", author: author.clone(),
+        display: author.clone(), color: 0u32, badges: [], text: text.clone(),
+        emotes: "", time: "12:00",
+    }
+}
+
+fn uit_sync_box(ctx: u64) {
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let ti = active_tab_index(f.state)
+    if ti >= f.state.tabs.len() {
+        std.hot.box_put<UiFixture>(ctx, move f)
+        return
+    }
+    let n = f.state.tabs[ti].panes.len()
+    let main_h = f.vh - 44.0f32
+    let pane_h = if n > 1u64 { (main_h - 8.0f32 * (n - 1u64).to_f32()) / n.to_f32() } else { main_h }
+    let view_h = pane_chat_view_h(pane_h)
+    let content_w = if f.vw > 56.0f32 { f.vw - 16.0f32 } else { 40.0f32 }
+    let font_pt = f.state.settings.font_pt
+    let timestamps = f.state.settings.timestamps
+    for pi in 0..n {
+        let ch = f.state.tabs[ti].panes[pi].channel.clone()
+        let cs = f.state.channels.remove(ch.clone()) ?? ChannelState {}
+        let _ = sync_chat_pane(mut f.state.tabs[ti].panes[pi], cs, content_w, view_h, font_pt, timestamps)
+        f.state.channels.insert(ch, move cs)
+        let at = f.state.tabs[ti].panes[pi].chat_list.shown()
+        f.state.tabs[ti].panes[pi].chat_render_first = at.first
+        f.state.tabs[ti].panes[pi].chat_render_end = at.end
+    }
+    std.hot.box_put<UiFixture>(ctx, move f)
+}
+
+fn uit_draw(ctx: u64, mut v: ui.View<Msg>) {
+    std.hot.with_box_mut<UiFixture, ()>(ctx, |mut f| {
+        f.draws += 1u64
+        draw_main(ui.app.MAIN, f.state, mut v)
+    })
+}
+
+fn uit_on(mut _ctx: u64, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    cmds
+}
+
+fn uit_update_on(mut ctx: u64, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let out = ui.Cmds.new<Msg>()
+    update(mut f.state, move msg, mut out)
+    std.hot.box_put<UiFixture>(ctx, move f)
+    let _ = cmds
+    out
+}
+
+fn uit_step(mut scene: ui.Scene<Msg>, ctx: u64, mut shell: ui.FakeShell) -> ui.engine.FrameKind {
+    uit_sync_box(ctx)
+    let kind = scene.step_outline_with(ctx, mut shell, ui.OutlineText {}, uit_draw)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    f.vw = scene.slab.v.vw
+    f.vh = scene.slab.v.vh
+    sync_hover_tip(mut f.state)
+    std.hot.box_put<UiFixture>(ctx, move f)
+    kind
+}
+
+fn uit_tick(mut scene: ui.Scene<Msg>, mut ctx: u64, n: u64) {
+    let f = std.hot.box_take<UiFixture>(ctx)
+    for _ in 0..n {
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut f.state, .Tick, mut cmds)
+    }
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+}
+
+fn uit_resize(mut scene: ui.Scene<Msg>, mut ctx: u64, w: f32, h: f32, mut shell: ui.FakeShell) -> ui.engine.FrameKind {
+    let f = std.hot.box_take<UiFixture>(ctx)
+    f.vw = w
+    f.vh = h
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.input_with(mut ctx, ui.Input.Resize { width: w, height: h }, uit_draw, uit_on)
+    uit_step(mut scene, ctx, mut shell)
+}
+
+fn uit_text_nodes(scene: ui.Scene<Msg>, mut out: Vec<(str, f32, f32, f32)>) {
+    let d = scene.slab.v.decl
+    let l = scene.slab.laid
+    for i in 0..d.len() {
+        if d.kind[i] is ui.engine.Kind.Text {
+            let at = d.text_at[i].to_u64()
+            let len = d.text_len[i].to_u64()
+            let text = d.bytes[at..at + len].to_str() ?? ""
+            if text.len == 0u64 { continue }
+            let r = l.target[i]
+            out.push((text, r.x, r.y, r.w))
+        }
+    }
+}
+
+fn uit_text_count(scene: ui.Scene<Msg>, needle: str) -> u64 {
+    let nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut nodes)
+    let n = 0u64
+    for item in nodes {
+        let (text, _x, _y, _w) = item
+        if text == needle { n += 1u64 }
+    }
+    n
+}
+
+fn uit_has_text(scene: ui.Scene<Msg>, needle: str) -> bool {
+    let nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut nodes)
+    for item in nodes {
+        let (text, _x, _y, _w) = item
+        if text.contains(needle) { return true }
+    }
+    false
+}
+
+test "model keeps hard line breaks as tokens" {
+    let tokens = tokenize_message("alpha\n\nbeta\r\ngamma", "")
+    assert tokens.len() == 6u64
+    assert tokens[0u64].kind == TOK_WORD && tokens[0u64].text == "alpha"
+    assert tokens[1u64].kind == TOK_NEWLINE
+    assert tokens[2u64].kind == TOK_NEWLINE
+    assert tokens[3u64].kind == TOK_WORD && tokens[3u64].text == "beta"
+    assert tokens[4u64].kind == TOK_NEWLINE
+    assert tokens[5u64].kind == TOK_WORD && tokens[5u64].text == "gamma"
+    let z = tokenize_message("", "")
+    assert z.len() == 0u64
+}
+
+test "ui typing when composer is unfocused auto-focuses composer" {
+    let f0 = uit_fixture()
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.open<Msg>(256u64, 520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    scene.input_with(mut ctx, ui.Input.Focus { id: ui.Id.none() }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert scene.eph.focus.is_none()
+    scene.input_with(mut ctx, ui.Input.Key { key: ui.KeyIn.Char { ch: 97u32 }, mods: ui.Mods {} }, uit_draw, uit_update_on)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let cid = composer_id(f.state)
+    let txt = composer_text(f.state, "forsen")
+    std.hot.box_put<UiFixture>(ctx, move f)
+    assert txt == "a"
+    assert scene.eph.focus == cid
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert scene.eph.focus == cid
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui resize rebuilds and reflows wrapped message text" {
+    let f0 = uit_fixture()
+    fixture_message(mut f0.state, "forsen", move uit_msg("bob", "one two three four five six seven eight nine ten"))
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let k0 = uit_step(mut scene, ctx, mut shell)
+    assert k0 is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
+    let wide_kind = uit_resize(mut scene, mut ctx, 700.0f32, 900.0f32, mut shell)
+    assert wide_kind is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Viewport }
+    let wide_nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut wide_nodes)
+    let wide_lines = 0u64
+    for item in wide_nodes {
+        let (text, _x, _y, _w) = item
+        if text.starts_with("one two") { wide_lines += 1u64 }
+    }
+    assert wide_lines == 1u64
+    let narrow_kind = uit_resize(mut scene, mut ctx, 260.0f32, 900.0f32, mut shell)
+    assert narrow_kind is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Viewport }
+    let narrow_nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut narrow_nodes)
+    let narrow_lines = 0u64
+    let ys: Vec<f32> = []
+    let max_right = 0.0f32
+    for item in narrow_nodes {
+        let (text, x, y, w) = item
+        if text == "bob" || text == ":" || text == "12:00" { continue }
+        if w > 0.0f32 {
+            narrow_lines += 1u64
+            ys.push(y)
+            if x + w > max_right { max_right = x + w }
+        }
+    }
+    assert narrow_lines > wide_lines
+    let y0 = ys[0u64]
+    let distinct_y = false
+    for y in ys { if std.f32.abs(y - y0) > 0.5f32 { distinct_y = true } }
+    assert distinct_y
+    assert max_right <= 260.0f32
+    let _ = uit_resize(mut scene, mut ctx, 700.0f32, 900.0f32, mut shell)
+    let back_nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut back_nodes)
+    let back_lines = 0u64
+    for item in back_nodes {
+        let (text, _x, _y, _w) = item
+        if text.starts_with("one two") { back_lines += 1u64 }
+    }
+    assert back_lines == 1u64
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui explicit newlines stay hard breaks through resize" {
+    let f0 = uit_fixture()
+    fixture_message(mut f0.state, "forsen", move uit_msg("bob", "first line\nsecond line\n\nfourth"))
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let _ = uit_resize(mut scene, mut ctx, 280.0f32, 900.0f32, mut shell)
+    let nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut nodes)
+    let first_y: Option<f32> = .None
+    let second_y: Option<f32> = .None
+    let fourth_y: Option<f32> = .None
+    let newline_nodes = 0u64
+    for item in nodes {
+        let (text, _x, y, _w) = item
+        if text.contains("\n") { newline_nodes += 1u64 }
+        if text == "first line" { first_y = .Some(y) }
+        if text == "second line" { second_y = .Some(y) }
+        if text == "fourth" { fourth_y = .Some(y) }
+    }
+    assert newline_nodes == 0u64 && first_y is .Some(_) && second_y is .Some(_) && fourth_y is .Some(_)
+    let y1 = first_y ?? 0.0f32
+    let y2 = second_y ?? 0.0f32
+    let y4 = fourth_y ?? 0.0f32
+    assert y2 > y1 + 1.0f32 && y4 > y2 + 20.0f32
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui style message timestamps align with chat rows" {
+    let f0 = uit_fixture()
+    fixture_message(mut f0.state, "forsen", move uit_msg("bob", "hello"))
+    let accent = uit_msg("largehayden", "subscribed with Prime.")
+    accent.kind = MSG_ACCENT
+    accent.time = "12:01"
+    fixture_message(mut f0.state, "forsen", move accent)
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let (nx, ny, _nw, nh) = uit_text_rect(scene, "12:00") ?? (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let (bx, by, _bw, bh) = uit_text_rect(scene, "bob") ?? (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let (sx, sy, _sw, sh) = uit_text_rect(scene, "12:01") ?? (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let (mx, my, _mw, mh) = uit_text_rect(scene, "subscribed with Prime.") ?? (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    assert std.f32.abs(sx - nx) < 0.01f32
+    assert std.f32.abs(mx - bx) < 0.01f32
+    let normal_off = (ny + nh * 0.5f32) - (by + bh * 0.5f32)
+    let style_off = (sy + sh * 0.5f32) - (my + mh * 0.5f32)
+    assert std.f32.abs(style_off - normal_off) < 0.01f32
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui wrapped style message timestamp stays with first line" {
+    let f0 = uit_fixture()
+    let accent = uit_msg("largehayden", "subscribed with Prime and gifted a large batch of subscriptions to the whole channel community")
+    accent.kind = MSG_ACCENT
+    accent.time = "12:02"
+    fixture_message(mut f0.state, "forsen", move accent)
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(260.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let (sx, sy, _sw, _sh) = uit_text_rect(scene, "12:02") ?? (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let (bx, by, _bw, bh) = uit_text_rect(scene, "subscribed with Prime and gifted a large batch of subscriptions to the whole channel community") ?? (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    assert bh > 20.0f32
+    assert bx > sx
+    assert sy >= by && sy - by < 4.0f32
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+fn uit_fixture_two_tabs() -> UiFixture {
+    let layout = LayoutFile {
+        channels: ["forsen", "xqc"],
+        tabs: [
+            TabCfg { panes: [PaneCfg { channel: "forsen" }], active: 0u64 },
+            TabCfg { panes: [PaneCfg { channel: "xqc" }], active: 0u64 },
+        ],
+        active_tab: 0u64,
+    }
+    let state = init_client(Settings {}, layout)
+    UiFixture { state }
+}
+
+fn uit_text_pos(scene: ui.Scene<Msg>, needle: str) -> Option<(f32, f32)> {
+    let nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut nodes)
+    for item in nodes {
+        let (text, x, y, _w) = item
+        if text == needle { return .Some((x, y)) }
+    }
+    .None
+}
+
+fn uit_text_rect(scene: ui.Scene<Msg>, needle: str) -> Option<(f32, f32, f32, f32)> {
+    let d = scene.slab.v.decl
+    let l = scene.slab.laid
+    for i in 0..d.len() {
+        if d.kind[i] is ui.engine.Kind.Text {
+            let at = d.text_at[i].to_u64()
+            let len = d.text_len[i].to_u64()
+            let text = d.bytes[at..at + len].to_str() ?? ""
+            if text == needle {
+                let r = l.target[i]
+                return .Some((r.x, r.y, r.w, r.h))
+            }
+        }
+    }
+    .None
+}
+
+test "ui links render and open on click" {
+    let f0 = uit_fixture()
+    fixture_message(mut f0.state, "forsen", move uit_msg("bob", "visit https://example.com/foo now"))
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_has_text(scene, "https://example.com/foo")
+    let link_pos = uit_text_pos(scene, "https://example.com/foo") ?? (0.0f32, 0.0f32)
+    let (lx, ly) = link_pos
+    let hx = lx + 2.0f32
+    let hy = ly + 4.0f32
+    scene.input_with(mut ctx, ui.Input.Move { x: hx, y: hy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f_over = std.hot.box_take<UiFixture>(ctx)
+    assert read_hover_probe_pointer(f_over.state)
+    std.hot.box_put<UiFixture>(ctx, move f_over)
+    scene.input_with(mut ctx, ui.Input.Down { x: hx, y: hy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    scene.input_with(mut ctx, ui.Input.Up { x: hx, y: hy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    assert f.state.pending_open_url == "https://example.com/foo"
+    std.hot.box_put<UiFixture>(ctx, move f)
+    // A long link wraps by character inside the chat width instead of overflowing.
+    let f0b = uit_fixture()
+    fixture_message(mut f0b.state, "forsen", move uit_msg("bob", "https://example.com/some/really/long/path/that/keeps/going/and/going"))
+    let ctx2 = std.hot.box_new<UiFixture>(move f0b)
+    let scene2 = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell2 = ui.FakeShell {}
+    let _ = uit_step(mut scene2, ctx2, mut shell2)
+    let _ = uit_resize(mut scene2, mut ctx2, 220.0f32, 900.0f32, mut shell2)
+    let bob_y = match uit_text_pos(scene2, "bob") { .Some((_, y)) => y, .None => 0.0f32 }
+    let nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene2, mut nodes)
+    let chunks = 0u64
+    let saw_start = false
+    for item in nodes {
+        let (text, x, y, w) = item
+        if y > bob_y + 1.0f32 && text != "12:00" && w > 0.0f32 {
+            chunks += 1u64
+            if text.starts_with("https://") { saw_start = true }
+            assert x + w <= 220.0f32
+        }
+    }
+    assert saw_start && chunks >= 2u64
+    std.hot.box_drop<UiFixture>(ctx2)
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui topbar collapses tabs into a dropdown when narrow" {
+    let f0 = uit_fixture_two_tabs()
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_has_text(scene, "xqc")
+    let _ = uit_resize(mut scene, mut ctx, 240.0f32, 900.0f32, mut shell)
+    assert uit_has_text(scene, "forsen")
+    assert !uit_has_text(scene, "xqc")
+    assert !uit_has_text(scene, "Settings")
+    let f = std.hot.box_take<UiFixture>(ctx)
+    f.state.tab_menu_open = true
+    std.hot.box_put<UiFixture>(ctx, move f)
+    let _ = uit_resize(mut scene, mut ctx, 240.0f32, 900.0f32, mut shell)
+    assert uit_has_text(scene, "xqc")
+    assert uit_has_text(scene, "New tab")
+    assert uit_has_text(scene, "Search")
+    assert uit_has_text(scene, "Settings")
+    let tab_pos = uit_text_pos(scene, "xqc") ?? (0.0f32, 0.0f32)
+    let settings_pos = uit_text_pos(scene, "Settings") ?? (0.0f32, 0.0f32)
+    let (_tx, tab_y) = tab_pos
+    let (_sx, settings_y) = settings_pos
+    assert settings_y > tab_y
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui hover does not show a user card" {
+    let f0 = uit_fixture()
+    let m = uit_msg("bob", "hello there")
+    m.display = "Bobby"
+    fixture_message(mut f0.state, "forsen", move m)
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let user_pos = uit_text_pos(scene, "Bobby") ?? (0.0f32, 0.0f32)
+    let (ux, uy) = user_pos
+    scene.input_with(mut ctx, ui.Input.Move { x: ux + 2.0f32, y: uy + 4.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    uit_tick(mut scene, mut ctx, 4)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_text_count(scene, "Bobby") == 1u64
+    assert !uit_has_text(scene, "#forsen")
+    assert !scene.hovered().is_none()
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui hover snaps to another tooltip target while already open" {
+    let f0 = uit_fixture()
+    f0.state.active_login = "me".clone()
+    f0.state.meta.badges_global.insert("moderator/1".clone(), BadgeDef {
+        key: "moderator/1".clone(), url: "https://cdn.example/mod.png".clone(),
+        title: "Moderator".clone(), description: "".clone(), click_url: "".clone(),
+    })
+    f0.state.meta.badges_global.insert("vip/1".clone(), BadgeDef {
+        key: "vip/1".clone(), url: "https://cdn.example/vip.png".clone(),
+        title: "VIP".clone(), description: "".clone(), click_url: "".clone(),
+    })
+    let m1 = uit_msg("bob", "hello")
+    m1.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
+    fixture_message(mut f0.state, "forsen", move m1)
+    let m2 = uit_msg("alice", "yo")
+    m2.badges = [Badge { name: "vip".clone(), version: "1".clone() }]
+    fixture_message(mut f0.state, "forsen", move m2)
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let bob_pos = uit_text_pos(scene, "bob") ?? (0.0f32, 0.0f32)
+    let alice_pos = uit_text_pos(scene, "alice") ?? (0.0f32, 0.0f32)
+    let (bx, by) = bob_pos
+    let (ax, ay) = alice_pos
+    scene.input_with(mut ctx, ui.Input.Move { x: bx - 11.5f32, y: by + 4.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    uit_tick(mut scene, mut ctx, 4)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_text_count(scene, "Moderator") == 1u64
+    assert uit_text_count(scene, "VIP") == 0u64
+    // Moving directly to another tooltip target swaps the card in place without closing.
+    scene.input_with(mut ctx, ui.Input.Move { x: ax - 11.5f32, y: ay + 4.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_text_count(scene, "Moderator") == 0u64
+    assert uit_text_count(scene, "VIP") == 1u64
+    uit_tick(mut scene, mut ctx, 1)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_text_count(scene, "VIP") == 1u64
+    // Leaving still lingers and then dismisses the snapped card.
+    scene.input_with(mut ctx, ui.Input.Move { x: 2.0f32, y: 2.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    uit_tick(mut scene, mut ctx, 3)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_text_count(scene, "VIP") == 1u64
+    uit_tick(mut scene, mut ctx, 5)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_text_count(scene, "VIP") == 0u64
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui hover shows an emote card with its provider" {
+    let f0 = uit_fixture()
+    let ce = ChannelEmotes {}
+    ce.bttv.insert("catJAM".clone(), EmoteDef { code: "catJAM".clone(), url: "https://cdn.example/catjam.png".clone() })
+    f0.state.meta.emotes_channel.insert("forsen".clone(), move ce)
+    fixture_message(mut f0.state, "forsen", move uit_msg("bob", "catJAM"))
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut nodes)
+    let colon_x = 0.0f32
+    let colon_y = 0.0f32
+    let colon_w = 0.0f32
+    for item in nodes {
+        let (text, x, y, w) = item
+        if text == ":" {
+            colon_x = x
+            colon_y = y
+            colon_w = w
+        }
+    }
+    let ex = colon_x + colon_w + 2.5f32 + 14.0f32
+    scene.input_with(mut ctx, ui.Input.Move { x: ex, y: colon_y + 6.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    uit_tick(mut scene, mut ctx, 4)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_has_text(scene, "BetterTTV emote")
+    assert uit_has_text(scene, "catJAM")
+    let card_id = ui.key("root").child("shell").child("body").child("main").child("hover_layer").child("hover_slot").child("hover_anchor").child("hover_motion").child("hover_card")
+    let card_r = scene.rect_of(card_id) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    let (tx, ty) = uit_text_pos(scene, "catJAM") ?? (0.0f32, 0.0f32)
+    let (sx, sy) = uit_text_pos(scene, "BetterTTV emote") ?? (0.0f32, 0.0f32)
+    let _ = tx
+    let _ = sx
+    assert card_r.h >= 136.0f32
+    assert card_r.w <= 160.0f32
+    assert card_r.x > ex + 14.0f32
+    assert ty > card_r.y + 88.0f32
+    assert sy > ty
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui hover shows a badge card with its title only" {
+    let f0 = uit_fixture()
+    f0.state.active_login = "me".clone()
+    f0.state.meta.badges_global.insert("moderator/1".clone(), BadgeDef {
+        key: "moderator/1".clone(), url: "https://cdn.example/mod.png".clone(),
+        title: "Moderator".clone(), description: "This Bot has been added to the channel by the broadcaster.".clone(), click_url: "".clone(),
+    })
+    let m = uit_msg("bob", "hello")
+    m.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
+    fixture_message(mut f0.state, "forsen", move m)
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let user_pos = uit_text_pos(scene, "bob") ?? (0.0f32, 0.0f32)
+    let (ux, uy) = user_pos
+    scene.input_with(mut ctx, ui.Input.Move { x: ux - 11.5f32, y: uy + 4.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    uit_tick(mut scene, mut ctx, 2)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert !uit_has_text(scene, "Moderator")
+    uit_tick(mut scene, mut ctx, 1)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_has_text(scene, "Moderator")
+    assert !uit_has_text(scene, "channel by the broadcaster")
+    let card_id = ui.key("root").child("shell").child("body").child("main").child("hover_layer").child("hover_slot").child("hover_anchor").child("hover_motion").child("hover_card")
+    if scene.rect_of(card_id) is .Some(r) { assert r.h <= 40.0f32 }
+    scene.input_with(mut ctx, ui.Input.Move { x: 2.0f32, y: 2.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    uit_tick(mut scene, mut ctx, 3)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_has_text(scene, "Moderator")
+    uit_tick(mut scene, mut ctx, 3)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert !uit_has_text(scene, "Moderator")
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui draws new messages on every resize step" {
+    let f0 = uit_fixture()
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let widths = [600.0f32, 460.0f32, 360.0f32, 280.0f32, 420.0f32]
+    for i in 0..widths.len() {
+        let marker: str = "marker-"
+        marker.push(std.text.show(i))
+        let f = std.hot.box_take<UiFixture>(ctx)
+        let before = f.draws
+        fixture_message(mut f.state, "forsen", move uit_msg("bob", marker))
+        std.hot.box_put<UiFixture>(ctx, move f)
+        let _ = uit_resize(mut scene, mut ctx, widths[i], 900.0f32, mut shell)
+        let f2 = std.hot.box_take<UiFixture>(ctx)
+        let after = f2.draws
+        std.hot.box_put<UiFixture>(ctx, move f2)
+        assert after > before
+        assert uit_has_text(scene, marker)
+    }
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui narrow resize wraps a long unbroken word" {
+    let f0 = uit_fixture()
+    let long = "supercalifragilisticexpialidocioussupercalifragilisticexpialidocious"
+    fixture_message(mut f0.state, "forsen", move uit_msg("bob", long))
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let _ = uit_resize(mut scene, mut ctx, 220.0f32, 900.0f32, mut shell)
+    let nodes: Vec<(str, f32, f32, f32)> = []
+    uit_text_nodes(scene, mut nodes)
+    let pieces = 0u64
+    let bad_len = 0u64
+    for item in nodes {
+        let (text, _x, _y, _w) = item
+        if text == "bob" || text == ":" { continue }
+        if long.contains(text) { pieces += 1u64 }
+        if text == long { bad_len += 1u64 }
+    }
+    assert pieces >= 2u64 && bad_len == 0u64
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui rapid large resize with many messages catches up" {
+    let f0 = uit_fixture()
+    for i in 0..120u64 {
+        let text: str = "mocked message "
+        text.push(std.text.show(i))
+        text.push(" with several words that need wrapping at narrow widths and keep arriving while the window grows")
+        fixture_message(mut f0.state, "forsen", move uit_msg("bob", text))
+    }
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 860.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    // Burst several growing resize steps without waiting for measurement to settle between them.
+    let sizes = [640.0f32, 760.0f32, 880.0f32, 1000.0f32, 1120.0f32]
+    for i in 0..sizes.len() {
+        let h = 860.0f32 + (i.to_f32() * 40.0f32)
+        let _ = uit_resize(mut scene, mut ctx, sizes[i], h, mut shell)
+    }
+    // One extra frame lets the app loop's post-resize sync and measure settle, as it does in main.
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let ti = active_tab_index(f.state)
+    let pane = f.state.tabs[ti].panes[0u64]
+    assert pane.chat_width == 1104.0f32
+    assert pane.chat_view_h > 0.0f32
+    assert pane.chat_heights.len() == 120u64
+    assert pane.chat_render_end == 120u64
+    assert pane.chat_render_first < 120u64
+    let last: str = "mocked message 119"
+    assert uit_has_text(scene, last)
+    std.hot.box_put<UiFixture>(ctx, move f)
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+
+test "ui settings dialog renders top tabs and lit surfaces" {
+    let f0 = uit_fixture()
+    f0.state.modal = Modal.Settings
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert uit_has_text(scene, "General")
+    assert uit_has_text(scene, "Account")
+    assert uit_has_text(scene, "Timestamps")
+    let gen = uit_text_pos(scene, "General") ?? (-1.0f32, -1.0f32)
+    let acct = uit_text_pos(scene, "Account") ?? (-1.0f32, -1.0f32)
+    let ts = uit_text_pos(scene, "Timestamps") ?? (-1.0f32, -1.0f32)
+    let (gx, gy) = gen
+    let (ax, ay) = acct
+    let (_tx, ty) = ts
+    assert gx > 8.0f32 && gx < ax
+    assert std.f32.abs(ay - gy) < 1.0f32
+    assert ty > gy
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui settings section headings and cards align across tabs" {
+    let f0 = uit_fixture()
+    f0.state.modal = Modal.Settings
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let app = uit_text_pos(scene, "Appearance") ?? (-1.0f32, -1.0f32)
+    let ts = uit_text_pos(scene, "Timestamps") ?? (-1.0f32, -1.0f32)
+    let (_ax, ay) = app
+    let (_tx, ty) = ts
+    let f = std.hot.box_take<UiFixture>(ctx)
+    f.state.settings_section = SETTINGS_ACCOUNT
+    std.hot.box_put<UiFixture>(ctx, move f)
+    let _ = uit_resize(mut scene, mut ctx, 520.0f32, 900.0f32, mut shell)
+    let tw = uit_text_pos(scene, "Twitch accounts") ?? (-1.0f32, -1.0f32)
+    let acct = uit_text_pos(scene, "Twitch account") ?? (-1.0f32, -1.0f32)
+    let (_wx, wy) = tw
+    let (_cx, cy) = acct
+    assert std.f32.abs(wy - ay) < 0.5f32
+    // The account card sits 8 pt below the 24 pt action row (button height) instead of
+    // tucking under it, so the "Add account" button clears the card.
+    assert std.f32.abs((cy - wy) - (ty - ay) - 8.0f32) < 2.0f32
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+fn uit_fixture_split() -> UiFixture {
+    let layout = LayoutFile {
+        channels: ["forsen", "xqc"],
+        tabs: [TabCfg { panes: [PaneCfg { channel: "forsen" }, PaneCfg { channel: "xqc" }], active: 0u64 }],
+        active_tab: 0u64,
+    }
+    let state = init_client(Settings {}, layout)
+    UiFixture { state }
+}
+
+test "ui clicking a pane channel name opens the change channel dialog" {
+    let f0 = uit_fixture()
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let name_id = ui.key("root").child("shell").child("body").child("main").child("panes").index(0u64)
+        .child("pane_body").child("pane_head").child("name_btn")
+    let r = scene.rect_of(name_id) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    assert r.w > 0.0f32 && r.h > 0.0f32
+    let cx = r.x + r.w * 0.5f32
+    let cy = r.y + r.h * 0.5f32
+    scene.input_with(mut ctx, ui.Input.Down { x: cx, y: cy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    scene.input_with(mut ctx, ui.Input.Up { x: cx, y: cy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    assert f.state.modal is Modal.ChannelPicker && f.state.picker_retarget
+    assert f.state.picker_target_tab == 0u64 && f.state.picker_target_pane == 0u64
+    std.hot.box_put<UiFixture>(ctx, move f)
+    assert uit_has_text(scene, "Change channel")
+    assert uit_has_text(scene, "Pick a channel for this pane")
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui clicking an inactive pane composer focuses and activates it" {
+    let f0 = uit_fixture_split()
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let cid = composer_id_at(1u64)
+    let r = scene.rect_of(cid) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    assert r.w > 0.0f32 && r.h > 0.0f32
+    let cx = r.x + r.w * 0.5f32
+    let cy = r.y + r.h * 0.5f32
+    scene.input_with(mut ctx, ui.Input.Down { x: cx, y: cy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert scene.eph.focus == cid
+    scene.input_with(mut ctx, ui.Input.Up { x: cx, y: cy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let active = active_pane_index(f.state)
+    std.hot.box_put<UiFixture>(ctx, move f)
+    assert active == 1u64
+    assert scene.eph.focus == cid
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui chat scroll id resolves to the drawn scroll container" {
+    let f0 = uit_fixture()
+    fixture_message(mut f0.state, "forsen", move uit_msg("bob", "hello from the chat"))
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let sid = chat_scroll_id(0u64)
+    assert scene.slab.v.decl.find(sid) is .Some(_)
+    assert scene.scroll_range_of(sid) is .Some(_)
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+fn uit_fade_id(top: bool) -> ui.Id {
+    uit_fade_segment_id(top, "edge")
+}
+
+fn uit_fade_segment_id(top: bool, segment: str) -> ui.Id {
+    let key = if top { "chat_top_fade" } else { "chat_bottom_fade" }
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(0u64)
+        .child("pane_body").child("chat_stack").child(key).child(segment)
+}
+
+fn uit_bottom_fade_id() -> ui.Id {
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(0u64)
+        .child("pane_body").child("chat_stack").child("chat_bottom_fade")
+}
+
+fn uit_chat_tail_id(top: bool) -> ui.Id {
+    let key = if top { "chat_tail_top" } else { "chat_tail_bottom" }
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(0u64)
+        .child("pane_body").child("chat_stack").child("chat").child("chat_scroll").child(key)
+}
+
+fn uit_composer_edge_id() -> ui.Id {
+    ui.key("root").child("shell").child("body").child("main").child("panes").index(0u64)
+        .child("pane_body").child("composer_bar").child("composer_edge")
+}
+
+fn uit_fade_style(scene: ui.Scene<Msg>, top: bool) -> Option<ui.Style> {
+    uit_fade_segment_style(scene, top, "edge")
+}
+
+fn uit_fade_segment_style(scene: ui.Scene<Msg>, top: bool, segment: str) -> Option<ui.Style> {
+    let d = scene.slab.v.decl
+    if d.find(uit_fade_segment_id(top, segment)) is .Some(node) {
+        .Some(d.styles[d.style[node.to_u64()].to_u64()])
+    } else { .None }
+}
+
+fn uit_fade_opacity(scene: ui.Scene<Msg>, top: bool) -> f32 {
+    match uit_fade_style(scene, top) {
+        .Some(st) => st.opacity,
+        .None => -1.0f32,
+    }
+}
+
+test "ui chat scrollbar appears only on overflow and drags chat" {
+    let short0 = uit_fixture()
+    fixture_message(mut short0.state, "forsen", move uit_msg("bob", "hello"))
+    let short_ctx = std.hot.box_new<UiFixture>(move short0)
+    let short_scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let short_shell = ui.FakeShell {}
+    let _ = uit_step(mut short_scene, short_ctx, mut short_shell)
+    assert short_scene.slab.v.decl.find(chat_scrollbar_id(0u64)) is .None
+    std.hot.box_drop<UiFixture>(short_ctx)
+
+    let f0 = uit_fixture()
+    for i in 0..36u64 {
+        let text: str = "message "
+        text.push(std.text.show(i))
+        text.push(" with enough words to fill the chat and make it scroll")
+        fixture_message(mut f0.state, "forsen", move uit_msg("bob", text))
+    }
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let bar_id = chat_scrollbar_id(0u64)
+    let thumb_id = chat_scroll_thumb_id(0u64)
+    let bar_r = scene.rect_of(bar_id) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    let thumb_r = scene.rect_of(thumb_id) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    assert std.f32.abs(bar_r.w - CHAT_SCROLLBAR_HIT_W) < 0.01f32
+    assert std.f32.abs(thumb_r.w - CHAT_SCROLLBAR_W) < 0.01f32
+    assert thumb_r.h >= CHAT_SCROLLBAR_MIN_H - 0.01f32
+    // At the tail the thumb sits flush with the bottom of its track.
+    assert std.f32.abs((thumb_r.y + thumb_r.h) - (bar_r.y + bar_r.h)) < 0.6f32
+    let cx = thumb_r.x + thumb_r.w * 0.5f32
+    let cy = thumb_r.y + thumb_r.h * 0.5f32
+    scene.input_with(mut ctx, ui.Input.Down { x: cx, y: cy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    assert f.state.tabs[0u64].panes[0u64].chat_scroll_dragging
+    std.hot.box_put<UiFixture>(ctx, move f)
+    // Drag the thumb to the top of the track.
+    scene.input_with(mut ctx, ui.Input.Move { x: cx, y: bar_r.y + 1.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let cs = f.state.channels.get_view("forsen".clone()) ?? ChannelState {}
+    assert chat_anchor_scroll(f.state.tabs[0u64].panes[0u64], cs) == 0.0f32
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.input_with(mut ctx, ui.Input.Up { x: cx, y: bar_r.y + 1.0f32 }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    assert !f.state.tabs[0u64].panes[0u64].chat_scroll_dragging
+    std.hot.box_put<UiFixture>(ctx, move f)
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui chat return-to-bottom button appears when scrolled up and glides to tail" {
+    let f0 = uit_fixture()
+    for i in 0..36u64 {
+        let text: str = "message "
+        text.push(std.text.show(i))
+        text.push(" with enough words to fill the chat and make it scroll")
+        fixture_message(mut f0.state, "forsen", move uit_msg("bob", text))
+    }
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let btn_id = chat_jump_bottom_id(0u64)
+    // Hidden while pinned to the tail.
+    assert scene.slab.v.decl.find(btn_id) is .None
+
+    // Scroll up to the top: the button starts hidden and slides/fades in over a few frames.
+    let f = std.hot.box_take<UiFixture>(ctx)
+    scroll_pane_in(mut f.state, 0u64, 0u64, -10000.0f32)
+    assert chat_jump_anim_active(f.state)
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert scene.slab.v.decl.find(btn_id) is .None
+    let f = std.hot.box_take<UiFixture>(ctx)
+    for _ in 0..80u64 {
+        if !chat_jump_anim_active(f.state) { break }
+        let _ = tick_chat_jump(mut f.state, 0.016f32)
+    }
+    assert !chat_jump_anim_active(f.state)
+    assert std.f32.abs(chat_jump_bottom_progress(f.state.tabs[0u64].panes[0u64]) - 1.0f32) < 0.001f32
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let btn_r = scene.rect_of(btn_id) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    assert std.f32.abs(btn_r.w - CHAT_JUMP_SIZE) < 0.01f32
+    assert std.f32.abs(btn_r.h - CHAT_JUMP_SIZE) < 0.01f32
+    let bottom_r = scene.rect_of(uit_bottom_fade_id()) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    assert std.f32.abs((btn_r.x + btn_r.w * 0.5f32) - (bottom_r.x + bottom_r.w * 0.5f32)) < 0.6f32
+    assert std.f32.abs((bottom_r.y + bottom_r.h) - (btn_r.y + btn_r.h) - CHAT_JUMP_GAP) < 0.6f32
+
+    // Clicking it starts the smooth scroll back to Bottom and slides/fades the button out.
+    let cx = btn_r.x + btn_r.w * 0.5f32
+    let cy = btn_r.y + btn_r.h * 0.5f32
+    scene.input_with(mut ctx, ui.Input.Down { x: cx, y: cy }, uit_draw, uit_update_on)
+    scene.input_with(mut ctx, ui.Input.Up { x: cx, y: cy }, uit_draw, uit_update_on)
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert scene.slab.v.decl.find(btn_id) is .Some(_)
+
+    let f = std.hot.box_take<UiFixture>(ctx)
+    assert chat_scroll_anim_active(f.state)
+    assert chat_jump_anim_active(f.state)
+    for _ in 0..80u64 {
+        if !chat_scroll_anim_active(f.state) && !chat_jump_anim_active(f.state) { break }
+        let _ = tick_chat_scroll(mut f.state, 0.016f32)
+        let _ = tick_chat_jump(mut f.state, 0.016f32)
+    }
+    assert !chat_scroll_anim_active(f.state)
+    assert !chat_jump_anim_active(f.state)
+    assert chat_jump_bottom_progress(f.state.tabs[0u64].panes[0u64]) == 0.0f32
+    assert f.state.tabs[0u64].panes[0u64].chat_anchor is .Bottom
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert scene.slab.v.decl.find(btn_id) is .None
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui chat edge fades ease in as chat scrolls away from each end" {
+    let f0 = uit_fixture()
+    for i in 0..36u64 {
+        let text: str = "message "
+        text.push(std.text.show(i))
+        text.push(" with enough words to fill the chat and make it scroll")
+        fixture_message(mut f0.state, "forsen", move uit_msg("bob", text))
+    }
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let max_scroll = chat_max_scroll(f.state.tabs[0u64].panes[0u64])
+    assert max_scroll > 30.0f32
+    // At the tail the bottom fade is hidden and the top fade is fully in.
+    f.state.tabs[0u64].panes[0u64].chat_anchor = ChatAnchor.Bottom
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert std.f32.abs(uit_fade_opacity(scene, false)) < 0.001f32
+    assert std.f32.abs(uit_fade_opacity(scene, true) - 1.0f32) < 0.001f32
+    // Partway into the bottom ramp both fades are at half strength.
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let cs = f.state.channels.get_view("forsen".clone()) ?? ChannelState {}
+    let mid_y = max_scroll - CHAT_FADE_RAMP * 0.5f32
+    f.state.tabs[0u64].panes[0u64].chat_anchor = chat_anchor_at(f.state.tabs[0u64].panes[0u64], cs, mid_y, max_scroll)
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert std.f32.abs(uit_fade_opacity(scene, false) - 0.5f32) < 0.01f32
+    assert std.f32.abs(uit_fade_opacity(scene, true) - 1.0f32) < 0.001f32
+    // Scrolled all the way up the top fade hides and the bottom fade reaches full strength.
+    let f = std.hot.box_take<UiFixture>(ctx)
+    f.state.tabs[0u64].panes[0u64].chat_anchor = ChatAnchor.Message { seq: 1u64, offset: 0.0f32 - CHAT_TAIL_TOP }
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert std.f32.abs(uit_fade_opacity(scene, false) - 1.0f32) < 0.001f32
+    assert std.f32.abs(uit_fade_opacity(scene, true)) < 0.001f32
+    // Bottom fade runs transparent above, darkens at its midpoint, then meets the input border
+    // at full pane background.
+    let bottom_edge = uit_fade_segment_style(scene, false, "edge") ?? ui.Style.plain()
+    let bottom_edge_g = bottom_edge.gradient ?? ui.Gradient { from: ui.Color.clear(), to: ui.Color.clear() }
+    assert bottom_edge_g.vertical && std.f32.abs(bottom_edge_g.from.a - CHAT_FADE_MID_ALPHA) < 0.001f32 && std.f32.abs(bottom_edge_g.to.a - 1.0f32) < 0.001f32
+    let bottom_inner = uit_fade_segment_style(scene, false, "inner") ?? ui.Style.plain()
+    let bottom_inner_g = bottom_inner.gradient ?? ui.Gradient { from: ui.Color.clear(), to: ui.Color.clear() }
+    assert bottom_inner_g.vertical && std.f32.abs(bottom_inner_g.from.a) < 0.001f32 && std.f32.abs(bottom_inner_g.to.a - CHAT_FADE_MID_ALPHA) < 0.001f32
+    let fade_r = scene.rect_of(uit_fade_id(false)) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    let edge_r = scene.rect_of(uit_composer_edge_id()) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    assert std.f32.abs((fade_r.y + fade_r.h) - edge_r.y) < 0.6f32
+    let bottom_r = scene.rect_of(uit_bottom_fade_id()) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    assert std.f32.abs((bottom_r.y + bottom_r.h) - edge_r.y) < 0.6f32
+    // Top fade runs opaque pane background at the header edge, stays dark through its outer
+    // band, then eases out to transparent chat.
+    let top_edge = uit_fade_segment_style(scene, true, "edge") ?? ui.Style.plain()
+    let top_edge_g = top_edge.gradient ?? ui.Gradient { from: ui.Color.clear(), to: ui.Color.clear() }
+    assert top_edge_g.vertical && std.f32.abs(top_edge_g.from.a - 1.0f32) < 0.001f32 && std.f32.abs(top_edge_g.to.a - CHAT_FADE_MID_ALPHA) < 0.001f32
+    let top_inner = uit_fade_segment_style(scene, true, "inner") ?? ui.Style.plain()
+    let top_inner_g = top_inner.gradient ?? ui.Gradient { from: ui.Color.clear(), to: ui.Color.clear() }
+    assert top_inner_g.vertical && std.f32.abs(top_inner_g.from.a - CHAT_FADE_MID_ALPHA) < 0.001f32 && std.f32.abs(top_inner_g.to.a) < 0.001f32
+    // The solid tails are list-start/list-end scroll children, not fixed edge overlays.
+    let top_tail_r = scene.rect_of(uit_chat_tail_id(true)) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    let bottom_tail_r = scene.rect_of(uit_chat_tail_id(false)) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    assert std.f32.abs(top_tail_r.h - CHAT_TAIL_TOP) < 0.01f32
+    assert std.f32.abs(bottom_tail_r.h - CHAT_TAIL_BOTTOM) < 0.01f32
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+fn uit_text_height(scene: ui.Scene<Msg>, needle: str) -> f32 {
+    let d = scene.slab.v.decl
+    let l = scene.slab.laid
+    for i in 0..d.len() {
+        if d.kind[i] is ui.engine.Kind.Text {
+            let at = d.text_at[i].to_u64()
+            let len = d.text_len[i].to_u64()
+            let text = d.bytes[at..at + len].to_str() ?? ""
+            if text.contains(needle) { return l.target[i].h }
+        }
+    }
+    -1.0f32
+}
+
+
+fn uit_draw_user(ctx: u64, mut v: ui.View<Msg>) {
+    std.hot.with_box<UiFixture, ()>(ctx, |f| { draw_user_window(f.state, mut v) })
+}
+
+test "ui user window renders chatter statistics and session messages" {
+    let f0 = uit_fixture()
+    let _ = add_channel(mut f0.state, "other")
+    let a = uit_msg("bob", "hello from the session")
+    a.display = "Bob".clone()
+    a.time = "12:01".clone()
+    a.bits = 25u64
+    a.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
+    fixture_message(mut f0.state, "forsen", move a)
+    let b = uit_msg("bob", "second line")
+    b.display = "Bob".clone()
+    b.time = "12:02".clone()
+    b.badges = [Badge { name: "moderator".clone(), version: "1".clone() }]
+    fixture_message(mut f0.state, "other", move b)
+    open_user_window(mut f0.state, "bob", "forsen")
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(420.0f32, 620.0f32)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(ctx, mut shell, ui.OutlineText {}, uit_draw_user)
+    assert uit_has_text(scene, "Bob")
+    assert uit_has_text(scene, "@bob")
+    assert uit_has_text(scene, "moderator")
+    assert uit_has_text(scene, "SESSION MESSAGES")
+    assert uit_has_text(scene, "hello from the session")
+    assert uit_has_text(scene, "second line")
+    assert uit_has_text(scene, "25")
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui renders a reply header above the message" {
+    let f0 = uit_fixture()
+    let parent = uit_msg("ada", "original message")
+    parent.id = "p1"
+    fixture_message(mut f0.state, "forsen", move parent)
+    let child = uit_msg("bob", "reply text")
+    child.reply = .Some(ReplyInfo {
+        parent_id: "p1".clone(), parent_login: "ada".clone(), parent_display: "Ada".clone(),
+        parent_text: "is anyone else claiming drops and they just never come back after a while and more words to force truncation on narrow panes".clone(),
+    })
+    fixture_message(mut f0.state, "forsen", move child)
+    fixture_message(mut f0.state, "forsen", move uit_msg("carol", "hi @ada and @nobody!"))
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(360.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    assert !uit_has_text(scene, "Replying to")
+    assert uit_has_text(scene, "@Ada")
+    assert uit_has_text(scene, "is anyone else")
+    assert uit_has_text(scene, "…")
+    // Mentions split into their own coloured runs while punctuation stays glued.
+    assert uit_has_text(scene, "@ada") && uit_has_text(scene, "@nobody")
+    // The preview is one line tall even when truncated at a narrow width.
+    let body_h = uit_text_height(scene, "is anyone else")
+    assert body_h > 0.0f32 && body_h < 18.0f32
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let pane = f.state.tabs[0u64].panes[0u64]
+    assert pane.chat_heights.len() == 3u64
+    assert pane.chat_heights[1u64] > pane.chat_heights[0u64]
+    std.hot.box_put<UiFixture>(ctx, move f)
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui chat anchors sparse messages above the composer" {
+    let f0 = uit_fixture()
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let scene = ui.Scene.new<Msg>(520.0f32, 900.0f32)
+    let shell = ui.FakeShell {}
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    for i in 0..11u64 {
+        let text: str = "message "
+        text.push(std.text.show(i))
+        fixture_message(mut f.state, "forsen", move uit_msg("bob", text))
+    }
+    std.hot.box_put<UiFixture>(ctx, move f)
+    scene.invalidate()
+    let _ = uit_step(mut scene, ctx, mut shell)
+    let (x, y) = uit_text_pos(scene, "message 10") ?? (-1.0f32, -1.0f32)
+    let edge_r = scene.rect_of(uit_composer_edge_id()) ?? ui.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    let _ = x
+    // Sparse chat stays pinned to the bottom so the newest message sits just above the composer
+    // instead of leaving a dead gap under the messages.
+    assert edge_r.y > 500.0f32
+    assert y > edge_r.y - 80.0f32
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+test "ui chat edge fade strength stays hidden without overflow" {
+    assert chat_bottom_fade_alpha(0.0f32, 0.0f32) == 0.0f32
+    assert chat_bottom_fade_alpha(100.0f32, 100.0f32) == 0.0f32
+    assert chat_bottom_fade_alpha(std.f32.NAN, 100.0f32) == 0.0f32
+    assert chat_bottom_fade_alpha(100.0f32 - CHAT_FADE_RAMP * 0.5f32, 100.0f32) == 0.5f32
+    assert chat_bottom_fade_alpha(0.0f32, 100.0f32) == 1.0f32
+    assert chat_top_fade_alpha(0.0f32, 100.0f32) == 0.0f32
+    assert chat_top_fade_alpha(CHAT_FADE_RAMP * 0.5f32, 100.0f32) == 0.5f32
+    assert chat_top_fade_alpha(100.0f32, 100.0f32) == 1.0f32
+}
+
+test "ui tooltip window layout extends past narrow app and clamps to display" {
+    let f = uit_fixture()
+    let vis = ui.Rect.new(0.0f32, 40.0f32, 1440.0f32, 860.0f32)
+    let hov = HoverCard {
+        kind: HOVER_EMOTE,
+        key: "e1".clone(),
+        title: "catJAM".clone(),
+        subtitle: "BTTV emote".clone(),
+        url: "https://cdn.example/catjam.png".clone(),
+        x: 200.0f32, y: 100.0f32, row_h: 28.0f32,
+        origin_x: 0.5f32, origin_y: 28.5f32,
+        chat_w: 224.0f32, chat_h: 500.0f32,
+        title_w: 50.0f32, sub_w: 64.0f32,
+    }
+    // Main window sits at x=100, width=240 (right edge 340): tooltip opens to the right,
+    // extending past the main window's right edge because the display continues to 1440.
+    let out_r = compute_tooltip_layout(f.state, hov, 100.0f32, 800.0f32, vis)
+    assert out_r.visible
+    assert !out_r.on_left
+    let card_left_r = out_r.origin_x + TOOLTIP_PAD_X
+    assert card_left_r + out_r.card_w > 340.0f32
+    assert out_r.win_w == out_r.card_w + TOOLTIP_PAD_X * 2.0f32
+    assert out_r.win_h == out_r.card_h + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOT
+
+    // Near the right edge of the display, the emote tooltip flips to the left of the emote.
+    let out_l = compute_tooltip_layout(f.state, hov, 1180.0f32, 800.0f32, vis)
+    assert out_l.on_left
+    let card_right_l = out_l.origin_x + TOOLTIP_PAD_X + out_l.card_w
+    let anchor_x = 1180.0f32 + MAIN_STACK_X + hov.origin_x + hov.x
+    assert card_right_l <= anchor_x
+
+    // Badge near the top of the display flips below the row.
+    let bhov = HoverCard {
+        kind: HOVER_BADGE,
+        key: "b1".clone(),
+        title: "Moderator".clone(),
+        x: 12.0f32, y: 4.0f32, row_h: 20.0f32,
+        origin_x: 0.5f32, origin_y: 28.5f32,
+        chat_w: 300.0f32, chat_h: 500.0f32,
+        title_w: 64.0f32,
+    }
+    let out_b = compute_tooltip_layout(f.state, bhov, 100.0f32, 900.0f32, vis)
+    assert out_b.visible
+    assert !out_b.below_side
+    let out_b_top = compute_tooltip_layout(f.state, bhov, 100.0f32, 940.0f32, vis)
+    assert out_b_top.below_side
+}
+
+fn uit_draw_tooltip(ctx: u64, mut v: ui.View<Msg>) {
+    std.hot.with_box<UiFixture, ()>(ctx, |f| {
+        draw_tooltip_window(f.state, mut v)
+    })
+}
+
+test "ui tooltip window renders externally and suppresses inline overlay" {
+    let f0 = uit_fixture()
+    f0.state.hover_external = true
+    f0.state.hover_tip.phase = HOVER_TIP_SHOWN
+    f0.state.hover_tip.card = HoverCard {
+        kind: HOVER_EMOTE,
+        key: "e1".clone(),
+        title: "catJAM".clone(),
+        subtitle: "BTTV emote".clone(),
+        url: "https://cdn.example/catjam.png".clone(),
+        x: 40.0f32, y: 40.0f32, row_h: 28.0f32,
+        chat_w: 400.0f32, chat_h: 600.0f32,
+        title_w: 50.0f32, sub_w: 64.0f32,
+    }
+    f0.state.tooltip_win = compute_tooltip_layout(
+        f0.state, f0.state.hover_tip.card, 100.0f32, 800.0f32,
+        ui.Rect.new(0.0f32, 0.0f32, 1440.0f32, 900.0f32),
+    )
+    let tw = f0.state.tooltip_win.win_w
+    let th = f0.state.tooltip_win.win_h
+    let ctx = std.hot.box_new<UiFixture>(move f0)
+    let main_scene = ui.Scene.new<Msg>(520.0f32, 860.0f32)
+    let main_shell = ui.FakeShell {}
+    let _ = main_scene.step_outline_with(ctx, mut main_shell, ui.OutlineText {}, uit_draw)
+    assert !uit_has_text(main_scene, "BTTV emote")
+
+    let tip_scene = ui.Scene.new<Msg>(tw, th)
+    let tip_shell = ui.FakeShell {}
+    let _ = tip_scene.step_outline_with(ctx, mut tip_shell, ui.OutlineText {}, uit_draw_tooltip)
+    assert uit_has_text(tip_scene, "catJAM")
+    assert uit_has_text(tip_scene, "BTTV emote")
+    std.hot.box_drop<UiFixture>(ctx)
+}
+
+/// One turn of the app loop for a scrolled-up pane: sync, apply the anchor, then draw. Returns the
+/// anchored row's distance from the viewport top as painted, before its rows are measured.
+fn uit_anchor_step(mut scene: ui.Scene<Msg>, mut ctx: u64, w: f32, h: f32, mut shell: ui.FakeShell) -> f32 {
+    let sid = chat_scroll_id(0u64)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    f.vw = w
+    f.vh = h
+    std.hot.box_put<UiFixture>(ctx, move f)
+    uit_sync_box(ctx)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let cs = f.state.channels.remove("forsen") ?? ChannelState {}
+    let target = chat_scene_target(f.state.tabs[0u64].panes[0u64], cs)
+    let seq = match f.state.tabs[0u64].panes[0u64].chat_anchor {
+        .Message { seq, .. } => seq,
+        .Bottom => 0u64,
+    }
+    f.state.channels.insert("forsen", move cs)
+    std.hot.box_put<UiFixture>(ctx, move f)
+    let now = scene.now_ns
+    let _ = scene.eph.scroll_by(sid, target - scene.scroll_of(sid), CHAT_BOTTOM_PIN_SENTINEL, now)
+    scene.input_with(mut ctx, ui.Input.Resize { width: w, height: h }, uit_draw, uit_on)
+    scene.invalidate()
+    let _ = scene.step_outline_with(ctx, mut shell, ui.OutlineText {}, uit_draw)
+    let d = scene.slab.v.decl
+    let l = scene.slab.laid
+    let node = d.find(sid) ?? 0u32
+    let slot = d.find(sid.child("slot").index(seq)) ?? 0u32
+    assert node != 0u32 && slot != 0u32
+    let y = l.target[slot.to_u64()].y - l.target[node.to_u64()].y - scene.scroll_of(sid)
+    let f = std.hot.box_take<UiFixture>(ctx)
+    let _ = measure_chat_pane(mut f.state.tabs[0u64].panes[0u64], d, l, node)
+    std.hot.box_put<UiFixture>(ctx, move f)
+    y
+}
+
+test "ui resize keeps the anchored row still before rows are measured" {
+    let anchors: [u64] = [30u64, 50u64]
+    for anchor in anchors {
+        let f0 = uit_fixture()
+        for i in 0u64..60u64 {
+            let text: str = "iiii"
+            for _ in 0u64..(i * 7u64) % 40u64 { text.push(if i % 2u64 == 0u64 { " ill" } else { " WMWM" }) }
+            fixture_message(mut f0.state, "forsen", move uit_msg("bob", text))
+        }
+        let seq = 0u64
+        if f0.state.channels.get_view("forsen") is .Some(cs) { seq = cs.messages[anchor].seq }
+        f0.state.tabs[0u64].panes[0u64].chat_anchor = ChatAnchor.Message { seq, offset: 5.0f32 }
+        let ctx = std.hot.box_new<UiFixture>(move f0)
+        let scene = ui.Scene.new<Msg>(520.0f32, 400.0f32)
+        let shell = ui.FakeShell {}
+        let widths: [f32] = [520.0f32, 520.0f32, 500.0f32, 460.0f32, 460.0f32, 400.0f32, 330.0f32, 300.0f32, 300.0f32]
+        for w in widths {
+            let y = uit_anchor_step(mut scene, mut ctx, w, 400.0f32, mut shell)
+            assert std.f32.abs(y + 5.0f32) < 0.1f32
+        }
+        std.hot.box_drop<UiFixture>(ctx)
+    }
+}
