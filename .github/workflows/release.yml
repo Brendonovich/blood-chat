@@ -86,16 +86,8 @@ jobs:
           & "C:\blood-toolchain\blood.exe" check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build app
-        run: |
-          $version = [regex]::Match((Get-Content -Raw resources/Info.plist), '<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>').Groups[1].Value
-          if (-not $version) { throw "Could not read version from resources/Info.plist" }
-          New-Item -ItemType Directory -Force -Path "dist\Blood Chat\fonts" | Out-Null
-          & "C:\blood-toolchain\blood.exe" build blood_chat.main --release -o "dist\Blood Chat\blood-chat.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item resources\fonts\* "dist\Blood Chat\fonts\" -Recurse -Force
-          Copy-Item LICENSE,README.md "dist\Blood Chat\" -Force
-          Compress-Archive -Path "dist\Blood Chat" -DestinationPath "dist\Blood-Chat-$version-windows-x64.zip" -Force
+      - name: Build Windows packages
+        run: ./scripts/package-windows.ps1 -Blood "C:\blood-toolchain\blood.exe" -Out "$PWD\dist"
 
       - name: Smoke test daemon IPC
         run: |
@@ -155,6 +147,7 @@ jobs:
         with:
           name: windows
           path: |
+            dist/Blood-Chat-*-windows-x64-setup.exe
             dist/Blood-Chat-*-windows-x64.zip
             dist/BloodChat-OBS-*-windows-x64.zip
           if-no-files-found: error
